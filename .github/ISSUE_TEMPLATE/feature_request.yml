@@ -1,0 +1,20 @@
+name: "✨ 功能建议 (Feature Request)"
+description: "建议新增协议支持、建点能力或界面优化"
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: "使用场景与痛点"
+      placeholder: "请说明你的实际工业/联调场景，以及当前版本缺少什么能力..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "期望方案"
+      placeholder: "你期望的功能形态或交互方式..."
+    validations:
+      required: true

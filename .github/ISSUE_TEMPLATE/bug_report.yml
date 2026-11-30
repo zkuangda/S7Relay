@@ -1,0 +1,56 @@
+name: "🐛 问题反馈 (Bug Report)"
+description: "反馈 S7Relay 采集、转发或界面异常"
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: "S7Relay 版本"
+      placeholder: "例如：v2.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: plc_model
+    attributes:
+      label: "PLC 型号"
+      options:
+        - "S7-1500"
+        - "S7-1200"
+        - "S7-300 / S7-400"
+        - "S7-200 SMART"
+        - "内置仿真 PLC"
+        - "与 PLC 无关（UI / 转发问题）"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: "南向通信协议模式"
+      options:
+        - "Auto（智能自动选择）"
+        - "S7CommPlus（免 PUT/GET）"
+        - "传统 S7（PUT/GET）"
+        - "不适用"
+
+  - type: input
+    id: firmware
+    attributes:
+      label: "PLC 固件与博途版本（可选）"
+      placeholder: "例如：S7-1511C FW V3.0 / TIA Portal V18"
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "问题描述与复现步骤"
+      placeholder: "请清晰描述操作步骤、预期结果与实际现象..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "相关日志片段（可选，请注意脱敏 IP/密码）"
+      render: text

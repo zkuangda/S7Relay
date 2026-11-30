@@ -1,127 +1,135 @@
-# S7Relay —— 西门子 PLC 数据采集与多协议转发网关设计规划书
+# S7Relay 架构与工程设计文档（v2.1.0）
 
-## 1. 项目定位与核心指标
+## 1. 项目定位与核心目标
 
-* **软件名称**：**S7Relay**
-* **运行环境**：Windows 11 (x64) 专属，面向工业现场工控机及一线操作/运维人员。
-* **部署形态**：单文件独立发布（Self-Contained），双击即用，无需现场安装 .NET 运行时或 Office。
-* **核心目标**：采集层“三合一”灵活建点、转发层插件式解耦扩展、Win11 原生现代极简 UI（去术语化、低上手门槛）、支持 7×24 小时无人值守稳定运行。
+- **软件名称**：**S7Relay**
+- **运行平台**：Windows 11 (x64) 桌面端，面向工业自动化现场联调、运维及学习测试场景。
+- **交付形态**：.NET 8 单文件独立发布（Self-Contained Single-File），双击即用，零外部运行时与 Office 依赖。
+- **设计原则**：
+  - **南向双协议全覆盖**：一套界面同时覆盖 `S7CommPlus (0x72)` 免 PUT/GET 直采与 `传统 S7 (0x32)` 绝对地址直采；
+  - **四合一低门槛建点**：在线浏览 PLC 变量树、`.db` 源文件拖拽解析、Excel 模板导入导出、UI 单条录入并存；
+  - **北向插件式解耦**：所有转发服务统一实现 `IForwarder`，通过内存总线 `TagHub` 彻底隔离读写阻塞；
+  - **7×24 无人值守长稳**：独立采集通道、不可变快照、断线退避重连、热重载、托盘休眠、日志滚动与 DPAPI 凭据保护。
+
+---
 
 ## 2. 技术栈与 NuGet 依赖清单
 
-| 模块 | 选型方案 | 选用理由 |
+| 模块 | 依赖包 / 框架 | 用途与选型理由 |
 | :--- | :--- | :--- |
-| **基础框架** | **.NET 8.0 (LTS)** | 性能优异、内存管理成熟、支持原生单文件裁剪发布 |
-| **桌面 UI** | **WPF + `WPF-UI` (Fluent Design)** | 原生 Win11 现代视觉风格，支持浅色/深色主题自适应，控件精致轻量 |
-| **架构模式** | **`CommunityToolkit.Mvvm`** | 微软官方轻量 MVVM 框架，彻底解耦界面与后台采集逻辑 |
-| **PLC 采集** | **`S7netplus` + `DotNetProjects.S7CommPlusDriver`** | 双协议南向采集：既支持传统 `PUT/GET`（200 SMART/300/400/1200/1500 绝对偏移），又支持 `S7CommPlus`（1200/1500 免 PUT/GET、TLS 1.3/旧版 Challenge 自适应、优化块直采与在线变量浏览） |
-| **Excel 处理** | **`MiniExcel`** | 零 Office 依赖，流式读写，极低内存占用 |
-| **Modbus 服务** | **`FluentModbus`** | 纯 C# 编写，轻量稳定，快速构建 Modbus TCP Server |
-| **HTTP 服务** | **内置 `Kestrel` (Minimal API)** | .NET 8 原生内置，零额外依赖，几行代码即可暴露 JSON 接口 |
-| **MySQL 驱动** | **`MySqlConnector`** | 纯托管异步高性能驱动，替代臃肿的官方驱动 |
-| **日志系统** | **`Serilog` + `Serilog.Sinks.File`** | 支持按文件大小/天数自动滚动删除，防止撑爆工控机硬盘 |
+| **基础框架** | **.NET 8.0 (`net8.0-windows`)** | LTS 长期支持，原生支持单文件压缩自解压发布 |
+| **桌面 UI** | **WPF + `WPF-UI` (`3.0.5`)** | Win11 Fluent Design 视觉规范（Mica 背景、深/浅主题、圆角卡片） |
+| **MVVM 架构** | **`CommunityToolkit.Mvvm` (`8.3.2`)** | 源生成 `[ObservableProperty]` / `[RelayCommand]`，零样板代码 |
+| **S7CommPlus 采集** | **`DotNetProjects.S7CommPlusDriver` (`6.5.0`)** | 纯托管 BouncyCastle TLS 1.3 / 旧版 Challenge / 明文自适应握手，支持优化块符号读取与在线浏览 |
+| **传统 S7 采集** | **`S7netplus` (`0.20.0`)** | 经典 PUT/GET 协议直连 S7-200 SMART / 300 / 400 / 1200 / 1500 |
+| **Excel 读写** | **`MiniExcel` (`1.35.0`)** | 零 Office 依赖、低内存流式读写 `.xlsx` 点表模板 |
+| **Modbus TCP** | **`FluentModbus` (`5.3.2`)** | 轻量纯托管 Modbus TCP Server，支持多 UnitId 与大端保持寄存器映射 |
+| **HTTP API** | **内置 `Microsoft.AspNetCore.App` (Kestrel)** | Minimal API 内嵌 HTTP 服务与 CORS 支持，无额外外部依赖 |
+| **MySQL 同步** | **`MySqlConnector` (`3.0.0`)** | 纯托管异步高性能 MySQL 驱动，支持连接池与批量 `UPSERT` |
+| **OPC UA Server** | **`OPCFoundation.NetStandard.Opc.Ua.Server` (`1.5.374.126`)** | OPC 基金会官方标准 SDK，自动生成并自愈应用证书，兼容主流工控客户端 |
+| **日志系统** | **`Serilog` (`4.1.0`) + `Serilog.Sinks.File` (`6.0.0`)** | 结构化安全模板输出，按 10MB / 7 天自动滚动清理 |
+| **测试框架** | **xUnit** (`S7Relay.Tests`) | 覆盖核心模型、解析器、并发安全、XAML 图标校验及三大转发协议端到端集成测试（45 项） |
 
-## 3. 总体架构与工程目录规划
+---
 
-采用**“南向采集 — 内存总线 — 北向转发 — 独立 UI”**四层解耦架构：
+## 3. 总体架构与工程目录
+
+采用 **「南向采集 — 内存总线 — 北向转发 — 独立 UI」** 四层完全解耦架构，由 `GatewayHost` 统一编排生命周期：
 
 ```text
-S7Relay/
-├── Core/
-│   ├── Models/               # 点位定义(TagConfig)、实时数据(TagValue)、PLC配置(PlcConfig)
-│   ├── TagHub.cs             # 内存数据总线 (ConcurrentDictionary)，采集与转发的唯一桥梁
-│   └── ConfigManager.cs      # 本地 JSON 配置文件读写与持久化
-├── Acquisition/
-│   ├── S7Poller.cs           # 单台 PLC 独立采集引擎（含断线重连与批量读取优化）
-│   └── Parsers/
-│       ├── DbSourceParser.cs # 博途/STEP7 导出的 .db 文本源文件解析器
-│       └── ExcelTagParser.cs # MiniExcel 点表模板导入/导出
-├── Forwarding/
-│   ├── IForwarder.cs         # 统一转发插件接口
-│   ├── ModbusTcpForwarder.cs # 模块1：Modbus TCP Server
-│   ├── HttpApiForwarder.cs   # 模块2：HTTP GET 被动拉取 API
-│   ├── MySqlForwarder.cs     # 模块3：MySQL 实时表同步
-│   └── OpcUaForwarder.cs     # [预留] 未来扩展占位
-└── UI/
-    ├── Views/                # 实时监控页、设备与点表页、转发服务页、运行日志页
-    ├── ViewModels/           # 对应页面的 MVVM 逻辑
-    └── Controls/             # 状态标签、单条点位录入弹窗等
+S7Relay.sln
+├── S7Relay/
+│   ├── App.xaml / App.xaml.cs                  # 单实例互斥锁、主题初始化、--minimized 静默启动
+│   ├── MainWindow.xaml / MainWindow.xaml.cs    # Fluent 主窗口、托盘防误关、异步退出编排
+│   ├── Core/
+│   │   ├── GatewayHost.cs                      # 核心宿主：统一管理配置、总线、采集与转发插件
+│   │   ├── ConfigManager.cs                    # 原子写 config.json（快照副本 DPAPI 加密，不改活体内存）
+│   │   ├── TagHub.cs                           # 线程安全内存数据总线（ConcurrentDictionary 不可变快照）
+│   │   ├── Models/
+│   │   │   ├── AppConfig.cs                    # 转发器与全局应用配置模型
+│   │   │   ├── TagModels.cs                    # PlcConfig / TagConfig / TagRuntimeData（含 Clone 与校验）
+│   │   │   └── Enums.cs                        # 型号、协议、数据类型、质量戳与中文文案扩展
+│   │   └── Services/
+│   │       ├── AppLogger.cs                    # Serilog 滚动日志 + 200 条内存环形缓冲 + 单调 Sequence
+│   │       ├── AutoStartService.cs             # HKCU Run 开机自启管理与单文件迁移路径自校
+│   │       ├── ErrorTranslator.cs              # 底层网络/S7/MySQL/端口异常中文化翻译
+│   │       ├── ModbusAddressHelper.cs          # Modbus 寄存器 65536 上限校验、冲突检测与自动分配
+│   │       └── SecretProtector.cs              # Windows DPAPI CurrentUser 凭据加解密
+│   ├── Acquisition/
+│   │   ├── AcquisitionManager.cs               # 多 PLC 通道生命周期、热重载与状态聚合
+│   │   ├── IPlcTransport.cs                    # 南向传输抽象（ClassicS7 / S7CommPlus 共享状态机）
+│   │   ├── S7Poller.cs                         # 单台 PLC 采集引擎（快照隔离、退避重连、内置仿真器）
+│   │   ├── ClassicS7Transport.cs               # 传统 S7 批量分块读取与单次读超时防假死
+│   │   ├── S7CommPlusTransport.cs              # S7CommPlus 符号与经典偏移防碰撞映射、单 DB 变更自愈
+│   │   ├── S7PlusBrowserService.cs             # 在线变量树扫描与博途多语言注释拉取
+│   │   └── Parsers/
+│   │       ├── DbSourceParser.cs               # .db 源文件对齐推算（支持跨行块注释、嵌套结构、防 OOM）
+│   │       └── ExcelTagParser.cs               # MiniExcel 点表模板双向解析（含字符串长度与区域无关缩放）
+│   ├── Forwarding/
+│   │   ├── IForwarder.cs                       # 北向转发插件统一接口
+│   │   ├── ForwardingManager.cs                # 插件注册与启停调度
+│   │   ├── ModbusTcpForwarder.cs               # Modbus TCP（大端线序、UnitId 支持、残留寄存器清零）
+│   │   ├── HttpApiForwarder.cs                 # Kestrel Minimal API（CORS、NaN 清洗、含 / 路由）
+│   │   ├── MySqlForwarder.cs                   # MySQL 实时表（批量 UPSERT、离线退避重试）
+│   │   └── OpcUaForwarder.cs                   # OPC UA Server（动态类型更新、热重载节点清理）
+│   └── UI/
+│       ├── Views/                              # MonitorView / DevicesAndTagsView / ForwardingView / LogsView / AboutView
+│       ├── ViewModels/                         # 对应 MVVM ViewModel（串行化开关锁、防重名校验）
+│       ├── Controls/                           # PlcEditDialog / TagEditDialog / DbImportDialog / PlcSymbolBrowserDialog
+│       ├── Converters/UiConverters.cs          # 静态冻结画刷转换器（零 7×24 GC 抖动）
+│       └── Services/TrayIconService.cs         # 系统托盘图标与右键确认退出
+└── S7Relay.Tests/
+    ├── CoreAndParserTests.cs                   # 解析器、配置加密并发、总线、偏移索引、ViewModel 回归测试
+    ├── ForwarderTests.cs                       # HTTP / Modbus TCP 原始报文 / OPC UA 客户端端到端集成测试
+    └── XamlValidationTests.cs                  # 全量 XAML WPF-UI 图标名静态校验
 ```
 
-## 4. 核心模块详细设计
+---
 
-### 4.1 采集层（Acquisition）
+## 4. 核心模块设计要点
 
-* **兼容范围与双协议模式**：
-  * **S7-1200 / S7-1500**：支持三档协议模式——`Auto`（智能自动选择，推荐：优先走 `S7CommPlus` 免 PUT/GET 连接，目标不支持且无符号点位时自动回退传统 S7）、`S7CommPlus`（纯托管 BouncyCastle TLS 1.3 / HarpoS7 旧版 Challenge / 明文自适应，免开 PUT/GET、免关优化块、支持 PLC 访问密码 DPAPI 加密）、`S7Classic`（传统 PUT/GET）。
-  * **S7-200 SMART / S7-300 / S7-400**：自动锁定传统 S7 协议（`0x32`），无需额外配置。
-* **四种建点方式并存**：
-  1. **🔍 在线浏览 PLC 变量树（S7CommPlus）**：免 PUT/GET 直连 S7-1200/1500 拉取全部 DB（含优化块与非优化块）及 M/I/Q 符号，支持按块筛选、关键字搜索与多选一键导入。
-  2. **`.db` 源文件导入**：支持直接拖入博途/STEP 7“从块生成源”导出的 `.db` 文件，内置解析器按西门子内存对齐规则（Bool 按位打包，Word/Int/DInt/Real 偶数字节对齐）自动提取变量名、数据类型并推算偏移量。
-  3. **Excel 模板导入/导出**：提供标准模板下载，支持传统偏移列（`存储区`/`DB号`/`偏移量`）与可选 `符号路径` 列双模式导入导出。
-  4. **UI 界面单条录入**：支持在弹窗中切换「传统偏移地址」或「符号路径寻址」，自动校验并实时预览地址。
-* **读取性能优化**：在界面与配置中保留 `DB1.DBD0` 的直观表达，底层采集循环优先调用 `S7netplus` 的 `ReadMultipleVars`（或按 DB 块合并 `ReadBytes`）批量读取，将单次轮询耗时控制在百毫秒级，降低 PLC 通信负荷。
+### 4.1 南向采集层（Acquisition）
 
-### 4.2 内存数据总线（TagHub）
+1. **双协议传输抽象（`IPlcTransport`）**：
+   - `S7Poller` 构造时对 `PlcConfig` 与所属 `TagConfig` 执行深拷贝，确保运行中界面修改配置不会干扰活体采集线程，直到用户主动触发 **热重载采集**。
+   - S7-1200 / S7-1500 默认采用 `Auto` 模式：优先走 `S7CommPlusTransport`（HMI 角色 `SIMATIC-ROOT-HMI`，不抢占博途下载连接）；当目标不支持 `0x72` 且未配置符号点位时，自动回退至 `ClassicS7Transport`（网络超时与密码错误不触发误回退）。
+2. **传统 S7 批量合并与超时防护（`ClassicS7Transport`）**：
+   - 按 `(Area, DbNumber)` 分组，相邻字节间隙 `<= 16` 且单块总长 `<= 200` 字节合并为单次 `ReadBytesAsync`，显著减少 TCP 往返。
+   - 每次 `ReadBytesAsync` 均绑定独立超时 `CancellationTokenSource`，避免 `S7netplus` 底层 `NetworkStream.ReadAsync` 忽略 `ReadTimeout` 导致拔网线后永久挂起。
+   - 单块 `ReadData` 异常仅标记该块点位 `Bad` 并按点位统计成败，不拖累同台 PLC 其他正常块。
+3. **S7CommPlus 符号直采、经典偏移反查与目录自愈（`S7CommPlusTransport`）**：
+   - 符号点位优先走 `GetTagsBySymbolsAsync` 批量解析，未命中时回退完整 `BrowseAsync`（兼容大小写与引号差异）。
+   - 经典偏移索引以 `(Area, Db, ByteOffset, BitOffset, IsBool)` 为键并按 `Softdatatype` 择优匹配，彻底避免 `M0.0`（Bool）与 `MB0` / `MW0` / `MD0` 在同字节偏移下碰撞。
+   - 当博途修改单个或多个 DB 块结构并在线下载后，连续 3 轮绑定读取失败即触发 `InvalidateSymbolCatalogAsync` + 重新绑定（部分失败限频 60 秒冷却），无需人工重启网关。
+4. **退避重连策略**：
+   - 前 10 次连续失败按 `2s → 5s → 10s` 快速退避；达到 10 次后自动降频为 **2 分钟低频探测**，避免无效建连占满日志与网络；支持设备卡片一键「立即重连」立即唤醒等待。
 
-* 维护全局线程安全字典 `ConcurrentDictionary<string, TagRuntimeData>`。
-* 每个点位包含：`TagName`（唯一键）、`Value`（当前值）、`DataType`、`Quality`（Good / Bad / Disconnected）、`UpdateTime`（时间戳）。
-* 采集线程只负责写入，转发模块和 UI 只负责读取，彻底消除跨层阻塞。
+### 4.2 内存数据总线（`TagHub`）
 
-### 4.3 转发层（Forwarding —— 插件式解耦）
+- 基于 `ConcurrentDictionary<string, TagRuntimeData>`（忽略变量名大小写）实现读写无锁解耦。
+- 所有写操作（`SyncTags` / `UpdateTag` / `MarkPlcQuality`）均写入新的不可变 `TagRuntimeData` 对象，避免转发插件或 UI 读取快照时出现字段撕裂。
 
-所有转发模块均实现统一接口 `IForwarder`：
+### 4.3 北向转发插件（Forwarding）
 
-```csharp
-public interface IForwarder
-{
-    string Name { get; }
-    bool IsEnabled { get; set; }
-    ForwarderStatus Status { get; }
-    Task StartAsync(CancellationToken ct);
-    Task StopAsync();
-}
-```
+所有转发器实现 `IForwarder`，并内置独立 `SemaphoreSlim` 串行化启停生命周期，避免 UI 快速切换开关或“保存并应用”引发并发竞态：
 
-* **模块 1：Modbus TCP Server**
-  * 监听可配置端口（默认 `502`）。
-  * 将 `TagHub` 中的点位按配置映射到保持寄存器（4xxxx），支持 `Int16`（1 寄存器）、`Int32 / Float`（2 寄存器）及字节序选择（默认 `ABCD` 大端，支持在高级选项中切换 `CDAB`）。
-* **模块 2：HTTP API（被动拉取）**
-  * 内嵌 Kestrel 监听可配置端口（默认 `8080`）。
-  * 提供 `GET /api/tags`（返回全量点位 JSON 数组）和 `GET /api/tags/{name}`（返回单点 JSON），包含值、质量戳和时间戳。
-* **模块 3：MySQL 实时表同步**
-  * **仅维护单张实时表** `plc_realtime_data`（主键 `tag_name`，字段 `tag_value`, `data_type`, `quality`, `update_time`），历史归档由上游自行处理。
-  * 按可配置周期（如 1 秒）将内存数据拼装为单条批量 `INSERT INTO ... ON DUPLICATE KEY UPDATE` 语句写入，避免高频单条 SQL 压垮数据库。
-* **未来扩展**：新增 OPC UA Server 或 MQTT 时，只需新建类实现 `IForwarder` 并在启动容器注册即可，无需改动采集层和总线代码。
+- **Modbus TCP Server**：
+  - 每次刷新将打包后的 16 位寄存器字通过 `BinaryPrimitives.WriteUInt16BigEndian` 写入底层缓冲区，确保线序严格符合 Modbus 大端协议；
+  - 依据配置自动适配单从站（`UnitId = 0`）或多从站模式（配置 `UnitId` 默认 `1` + 标准 `255`）；
+  - 追踪 `_occupiedRegisters`，点位被删除、取消映射或改址时自动清零原寄存器；单点值异常隔离处理，不中断同轮其他寄存器刷新。
+- **HTTP API**：
+  - 内嵌 Kestrel Minimal API，默认允许任意来源 CORS；
+  - 路由 `/api/tags/{*name}` 兼容含 `/` 变量名；序列化前将非有限浮点（`NaN` / `Infinity`）清洗为 `null`，防止单个异常点位导致全量接口 500。
+- **MySQL 实时表**：
+  - 仅维护单张实时快照表 `plc_realtime_data`（每批 200 行参数化 `INSERT ... ON DUPLICATE KEY UPDATE`）；
+  - 启动期若 MySQL 尚未就绪，仍启动后台循环按 `2s → 5s → 15s → 30s` 退避重试并限频记日志，恢复后自动建表续写；数值使用 `InvariantCulture` 格式化，杜绝跨区域小数逗号。
+- **OPC UA Server**：
+  - 内部目录节点使用 `__Root.S7Relay` / `__PLC.{name}` 作为 `NodeId`，彻底避免与同名点位（如 `S7Relay`、`PLC.PLC_1`）碰撞；
+  - 运行中支持缩放后 `double` / `LReal` 的动态 `DataType` 同步，热重载删除或迁移点位时同步移除旧节点与空 PLC 目录；
+  - 关闭匿名访问时配置 `UserTokenType.Certificate` 策略，保证服务校验与证书客户端正常接入。
 
-### 4.4 长稳运行保障机制
+### 4.4 7×24 长稳运行与安全机制
 
-1. **独立通道与退避重连**：每台 PLC 运行独立异步任务，断线后显式释放 Socket，采用退避间隔（2s → 5s → 10s）自动重连，单台掉线不影响其他 PLC。
-2. **UI 降频刷新**：严禁采集线程直接触发界面重绘。UI 仅通过独立的 `DispatcherTimer`（默认每 500ms）从 `TagHub` 拉取当前视图数据，杜绝界面卡顿与内存泄漏。
-3. **防误操作保护**：点击窗口右上角关闭按钮默认**最小化到系统托盘**，真正退出需右键托盘并二次确认；支持一键勾选“开机自启”。
-4. **日志自清理**：Serilog 限制单日志文件最大 10MB，最多保留最近 7 天，自动清理旧日志。
-
-## 5. 现代化与低门槛 UI/UX 设计（Win11 Fluent 风格）
-
-界面设计的核心原则是**“现代克制、文案直白、隐藏复杂性”**：
-
-* **视觉风格**：严格遵循 Windows 11 Fluent Design 规范（Mica 云母背景、圆角卡片、合理留白、标准字号层级），避免传统工控软件密密麻麻的表格与复古弹窗。
-* **文案友好化**：
-  * 所有状态和报错翻译为易懂的中文人话（例如将 `SocketException / Timeout` 显示为“无法连接 PLC，请检查网线或 IP”，将质量戳显示为“正常 / 通信中断”）。
-  * 表单项附带简短清晰的引导说明（如在 S7-1200/1500 选项旁提示“需在博途中关闭优化块访问并允许 PUT/GET”）。
-* **渐进式信息披露**：主界面只保留日常高频必填项；字节序、采集超时、重连间隔等专业参数统一收纳进“高级设置”折叠面板，不干扰普通使用者。
-* **页面结构（左侧极简导航 + 顶部状态条）**：
-  * **顶部状态栏**：简洁的**【启动 / 停止】**主控按钮，右侧以轻量状态标签展示：`PLC 在线 (2/2)`、`转发服务运行中`、`运行时长`。
-  * **实时监控（默认页）**：带快速搜索和“仅看异常”过滤；表格清爽展示变量名、S7 地址、当前值、状态标签、更新时间。
-  * **设备与点表**：上方为 PLC 卡片列表（支持一键“测试连接”）；下方为点表区，提供**【手动添加】**、**【导入 .db】**、**【导入 Excel】**、**【下载模板】**四个清晰入口。
-  * **转发服务**：卡片式布局，依次排列 **Modbus TCP**、**HTTP API**、**MySQL 实时表**（以及置灰的 **OPC UA 预留位**）。每张卡片右上角配独立开关，下方仅展示端口/地址等核心配置与“测试连接”按钮。
-  * **运行日志**：仅展示最近 200 条关键事件（启停、断线重连、写入异常），支持按级别筛选和一键打开日志目录。
-
-## 6. Antigravity 分阶段实施路线图
-
-建议在 Antigravity 中按以下 4 个阶段逐步生成与验证：
-
-1. **Phase 1（骨架与核心采集）**：搭建 `S7Relay`（.NET 8 WPF + WPF-UI + MVVM）工程骨架；完成 `TagHub`、JSON 配置持久化、`S7netplus` 采集引擎及“手动添加点位 + 实时监控页”联调跑通。
-2. **Phase 2（批量建点能力）**：实现 `MiniExcel` 模板导出/导入，以及博途 `.db` 源文件文本解析器，验证偏移量自动计算准确性。
-3. **Phase 3（插件式转发层）**：定义 `IForwarder` 接口，依次实现 `HttpApiForwarder` → `ModbusTcpForwarder` → `MySqlForwarder`，并在转发服务页挂载独立开关。
-4. **Phase 4（长稳加固与打包）**：加入系统托盘防误关、开机自启、Serilog 日志滚动清理，最后配置 `.csproj` 为 Win11 x64 单文件独立发布并压测稳定性。
+1. **凭据本地加密**：`ConfigManager.Save` 构建独立快照副本并对 MySQL 与 PLC 密码执行 Windows DPAPI 加密，通过 `.tmp` 临时文件原子替换 `config.json`，全程不修改内存中的活体配置。
+2. **生命周期闭环**：`App` 精确追踪互斥锁所有权避免第二实例退出异常；关闭“最小化到托盘”时先拦截关闭事件，异步停止采集与全部非 `Stopped` 转发插件后显式 `Shutdown()`，杜绝僵尸进程。
+3. **UI 低开销刷新**：`--minimized` 启动不闪现主窗口；隐藏到托盘期间暂停 500ms UI 定时器，所有状态画刷均为静态 `Freeze()` 实例，日志视图基于 `AppLogger.Sequence` 按需刷新。

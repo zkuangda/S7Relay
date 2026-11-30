@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "📦 下载最新 Release 单文件版"
+    url: "https://github.com/zkuangda/S7Relay/releases/latest"
+    about: "获取最新编译发布的 Windows 11 x64 免安装单文件版本"
+  - name: "📘 查看架构设计文档"
+    url: "https://github.com/zkuangda/S7Relay/blob/main/Markdown/design.md"
+    about: "了解 S7Relay 双协议采集、内存总线与插件式转发架构"
