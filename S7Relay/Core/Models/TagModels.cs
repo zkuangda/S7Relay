@@ -1,0 +1,137 @@
+namespace S7Relay.Core.Models;
+
+public class PlcConfig
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public string Name { get; set; } = "PLC_1";
+    public string IpAddress { get; set; } = "192.168.0.1";
+    public PlcModel Model { get; set; } = PlcModel.S71200;
+    public short Rack { get; set; } = 0;
+    public short Slot { get; set; } = 1;
+    public int PollIntervalMs { get; set; } = 500;
+    public int ReadTimeoutMs { get; set; } = 3000;
+    public bool IsEnabled { get; set; } = true;
+}
+
+public class TagConfig
+{
+    public string TagName { get; set; } = string.Empty;
+    public string PlcName { get; set; } = string.Empty;
+    public PlcMemoryArea Area { get; set; } = PlcMemoryArea.DB;
+    public int DbNumber { get; set; } = 1;
+    public int ByteOffset { get; set; } = 0;
+    public int BitOffset { get; set; } = 0;
+    public TagDataType DataType { get; set; } = TagDataType.Real;
+    public int StringLength { get; set; } = 32;
+    public double Scale { get; set; } = 1.0;
+    public int? ModbusAddress { get; set; }
+    public string Description { get; set; } = string.Empty;
+
+    public string S7Address => FormatS7Address(Area, DbNumber, ByteOffset, BitOffset, DataType, StringLength);
+
+    public string OffsetText => DataType == TagDataType.Bool
+        ? $"{ByteOffset}.{BitOffset}"
+        : ByteOffset.ToString();
+
+    public int ByteSize => DataType.GetByteSize(StringLength);
+
+    public static string FormatS7Address(int dbNumber, int byteOffset, int bitOffset, TagDataType dataType)
+        => FormatS7Address(PlcMemoryArea.DB, dbNumber, byteOffset, bitOffset, dataType, 32);
+
+    public static string FormatS7Address(PlcMemoryArea area, int dbNumber, int byteOffset, int bitOffset, TagDataType dataType, int stringLength = 32)
+    {
+        if (area == PlcMemoryArea.DB)
+        {
+            return dataType switch
+            {
+                TagDataType.Bool => $"DB{dbNumber}.DBX{byteOffset}.{bitOffset}",
+                TagDataType.Byte => $"DB{dbNumber}.DBB{byteOffset}",
+                TagDataType.Word or TagDataType.Int => $"DB{dbNumber}.DBW{byteOffset}",
+                TagDataType.DWord or TagDataType.DInt or TagDataType.Real => $"DB{dbNumber}.DBD{byteOffset}",
+                TagDataType.String => $"DB{dbNumber}.STRING{byteOffset}[{Math.Clamp(stringLength, 1, 254)}]",
+                _ => $"DB{dbNumber}.DBW{byteOffset}"
+            };
+        }
+
+        string p = area.ToString(); // M / I / Q
+        return dataType switch
+        {
+            TagDataType.Bool => $"{p}{byteOffset}.{bitOffset}",
+            TagDataType.Byte => $"{p}B{byteOffset}",
+            TagDataType.Word or TagDataType.Int => $"{p}W{byteOffset}",
+            TagDataType.DWord or TagDataType.DInt or TagDataType.Real => $"{p}D{byteOffset}",
+            TagDataType.String => $"{p}B{byteOffset}[{Math.Clamp(stringLength, 1, 254)}]",
+            _ => $"{p}W{byteOffset}"
+        };
+    }
+
+    public static bool TryParseOffset(string offsetText, TagDataType dataType, out int byteOffset, out int bitOffset)
+    {
+        byteOffset = 0;
+        bitOffset = 0;
+        if (string.IsNullOrWhiteSpace(offsetText))
+            return false;
+
+        var trimmed = offsetText.Trim();
+        if (dataType == TagDataType.Bool)
+        {
+            var parts = trimmed.Split('.');
+            if (parts.Length == 2
+                && int.TryParse(parts[0], out byteOffset) && byteOffset >= 0
+                && int.TryParse(parts[1], out bitOffset) && bitOffset >= 0 && bitOffset <= 7)
+            {
+                return true;
+            }
+            if (parts.Length == 1 && int.TryParse(parts[0], out byteOffset) && byteOffset >= 0)
+            {
+                bitOffset = 0;
+                return true;
+            }
+            return false;
+        }
+
+        // Allow "4.0" from TIA Portal exports for non-bool types
+        var dotIdx = trimmed.IndexOf('.');
+        var bytePart = dotIdx >= 0 ? trimmed[..dotIdx] : trimmed;
+        return int.TryParse(bytePart, out byteOffset) && byteOffset >= 0;
+    }
+}
+
+public class TagRuntimeData
+{
+    public string TagName { get; set; } = string.Empty;
+    public string PlcName { get; set; } = string.Empty;
+    public string S7Address { get; set; } = string.Empty;
+    public TagDataType DataType { get; set; }
+    public object? Value { get; set; }
+    public TagQuality Quality { get; set; } = TagQuality.NotStarted;
+    public DateTime UpdateTime { get; set; } = DateTime.Now;
+    public string? ErrorMessage { get; set; }
+
+    public string FormattedValue
+    {
+        get
+        {
+            if (Value is null) return "--";
+            return Value switch
+            {
+                bool b => b ? "True" : "False",
+                float f => f.ToString("0.###"),
+                double d => d.ToString("0.###"),
+                _ => Value.ToString() ?? "--"
+            };
+        }
+    }
+
+    public TagRuntimeData Clone() => new()
+    {
+        TagName = TagName,
+        PlcName = PlcName,
+        S7Address = S7Address,
+        DataType = DataType,
+        Value = Value,
+        Quality = Quality,
+        UpdateTime = UpdateTime,
+        ErrorMessage = ErrorMessage
+    };
+}

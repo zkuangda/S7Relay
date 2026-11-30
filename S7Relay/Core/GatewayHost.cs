@@ -1,0 +1,85 @@
+using S7Relay.Acquisition;
+using S7Relay.Core.Models;
+using S7Relay.Core.Services;
+using S7Relay.Forwarding;
+
+namespace S7Relay.Core;
+
+/// <summary>
+/// 网关核心宿主：统一管理配置、内存总线、采集引擎与转发插件生命周期。
+/// </summary>
+public sealed class GatewayHost : IAsyncDisposable
+{
+    public ConfigManager ConfigManager { get; }
+    public AppConfig Config { get; private set; }
+    public TagHub TagHub { get; }
+    public AppLogger Logger { get; }
+    public AcquisitionManager Acquisition { get; }
+    public ForwardingManager Forwarding { get; }
+
+    public ModbusTcpForwarder ModbusForwarder { get; }
+    public HttpApiForwarder HttpForwarder { get; }
+    public MySqlForwarder MySqlForwarder { get; }
+    public OpcUaForwarder OpcUaForwarder { get; }
+
+    public bool IsRunning { get; private set; }
+    public DateTime? StartedAt { get; private set; }
+
+    public GatewayHost(string? configPath = null, string? logDir = null)
+    {
+        ConfigManager = new ConfigManager(configPath);
+        Config = ConfigManager.Load();
+        TagHub = new TagHub();
+        Logger = new AppLogger(logDir);
+        Acquisition = new AcquisitionManager(TagHub, Logger);
+        Forwarding = new ForwardingManager();
+
+        ModbusForwarder = new ModbusTcpForwarder(TagHub, () => Config.ModbusTcp, () => Config.Tags, Logger);
+        HttpForwarder = new HttpApiForwarder(TagHub, () => Config.HttpApi, Logger);
+        MySqlForwarder = new MySqlForwarder(TagHub, () => Config.MySql, Logger);
+        OpcUaForwarder = new OpcUaForwarder(TagHub, () => Config.OpcUa, Logger);
+
+        Forwarding.Register(ModbusForwarder);
+        Forwarding.Register(HttpForwarder);
+        Forwarding.Register(MySqlForwarder);
+        Forwarding.Register(OpcUaForwarder);
+
+        TagHub.SyncTags(Config.Tags);
+        Logger.Info("系统", $"S7Relay 初始化完成，已加载 {Config.Plcs.Count} 台 PLC、{Config.Tags.Count} 个点位");
+    }
+
+    public void SaveConfig()
+    {
+        ConfigManager.Save(Config);
+        TagHub.SyncTags(Config.Tags);
+    }
+
+    public async Task StartAllAsync(CancellationToken ct = default)
+    {
+        if (IsRunning) return;
+        SaveConfig();
+        Acquisition.Start(Config);
+        await Forwarding.StartEnabledAsync(ct);
+        IsRunning = true;
+        StartedAt = DateTime.Now;
+        Logger.Info("系统", "网关主服务已启动");
+    }
+
+    public async Task StopAllAsync()
+    {
+        if (!IsRunning && !Acquisition.IsRunning && Forwarding.RunningCount == 0)
+            return;
+
+        await Acquisition.StopAsync();
+        await Forwarding.StopAllAsync();
+        IsRunning = false;
+        StartedAt = null;
+        Logger.Info("系统", "网关主服务已停止");
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopAllAsync();
+        Logger.Dispose();
+    }
+}

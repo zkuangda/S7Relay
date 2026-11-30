@@ -1,0 +1,95 @@
+<UserControl x:Class="S7Relay.UI.Views.MonitorView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             xmlns:conv="clr-namespace:S7Relay.UI.Converters">
+    <UserControl.Resources>
+        <conv:TagQualityToBrushConverter x:Key="QualityBrush" />
+    </UserControl.Resources>
+
+    <Grid Margin="20,16,20,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="14" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Search & Filter Bar -->
+        <Border Grid.Row="0"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="14,10">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <TextBlock Text="点位总数：" Opacity="0.65" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding TotalCount}" FontWeight="SemiBold" Margin="2,0,14,0" VerticalAlignment="Center" />
+
+                    <TextBlock Text="正常：" Opacity="0.65" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding GoodCount}" Foreground="#57D163" FontWeight="SemiBold" Margin="2,0,14,0" VerticalAlignment="Center" />
+
+                    <TextBlock Text="异常：" Opacity="0.65" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding AbnormalCount}" Foreground="#FF6B6B" FontWeight="SemiBold" Margin="2,0,0,0" VerticalAlignment="Center" />
+                </StackPanel>
+
+                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <ui:TextBox Width="260"
+                                PlaceholderText="搜索变量名、S7 地址或 PLC..."
+                                Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                Icon="{ui:SymbolIcon Search24}"
+                                Margin="0,0,16,0" />
+
+                    <CheckBox Content="仅看异常点位"
+                              IsChecked="{Binding OnlyAbnormal}"
+                              VerticalAlignment="Center" />
+                </WrapPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Realtime Table -->
+        <Border Grid.Row="2"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="2">
+            <DataGrid ItemsSource="{Binding Rows}"
+                      AutoGenerateColumns="False"
+                      IsReadOnly="True"
+                      CanUserAddRows="False"
+                      HeadersVisibility="Column"
+                      GridLinesVisibility="Horizontal"
+                      BorderThickness="0"
+                      Background="Transparent"
+                      RowHeight="38"
+                      CellStyle="{StaticResource CenteredDataGridCellStyle}">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="变量名" Binding="{Binding TagName}" Width="1.6*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
+                    <DataGridTextColumn Header="所属 PLC" Binding="{Binding PlcName}" Width="1*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
+                    <DataGridTextColumn Header="S7 地址" Binding="{Binding S7Address}" Width="1.1*" ElementStyle="{StaticResource CenteredDataGridMonoTextStyle}" />
+                    <DataGridTextColumn Header="类型" Binding="{Binding DataTypeText}" Width="0.7*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
+                    <DataGridTextColumn Header="当前值" Binding="{Binding DisplayValue}" Width="1.1*" FontWeight="SemiBold" ElementStyle="{StaticResource CenteredDataGridMonoTextStyle}" />
+                    <DataGridTemplateColumn Header="状态" Width="0.9*">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Border CornerRadius="10"
+                                        Padding="8,2"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Center"
+                                        ToolTip="{Binding ErrorTooltip}"
+                                        Background="{Binding Quality, Converter={StaticResource QualityBrush}}">
+                                    <TextBlock Text="{Binding QualityText}"
+                                               Foreground="White"
+                                               FontSize="11"
+                                               FontWeight="SemiBold" />
+                                </Border>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="更新时间" Binding="{Binding UpdateTimeText}" Width="1*" ElementStyle="{StaticResource CenteredDataGridMonoTextStyle}" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </Border>
+    </Grid>
+</UserControl>

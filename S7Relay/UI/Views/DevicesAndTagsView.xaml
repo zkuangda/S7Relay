@@ -1,0 +1,259 @@
+<UserControl x:Class="S7Relay.UI.Views.DevicesAndTagsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             xmlns:conv="clr-namespace:S7Relay.UI.Converters"
+             AllowDrop="True"
+             Drop="UserControl_Drop"
+             DragOver="UserControl_DragOver">
+    <UserControl.Resources>
+        <conv:PlcStateToBrushConverter x:Key="PlcStateBrush" />
+        <conv:BoolToVisibilityConverter x:Key="BoolToVis" />
+        <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True" />
+    </UserControl.Resources>
+
+    <Grid Margin="20,16,20,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="12" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Hot Reload Pending Banner -->
+        <Border Grid.Row="0"
+                Visibility="{Binding HasPendingHotReload, Converter={StaticResource BoolToVis}}"
+                Background="#22CA5010"
+                BorderBrush="#CA5010"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="12,8"
+                Margin="0,0,0,10">
+            <DockPanel>
+                <ui:Button DockPanel.Dock="Right"
+                           Content="立即热重载采集"
+                           Appearance="Primary"
+                           Padding="12,4"
+                           FontSize="12"
+                           Command="{Binding HotReloadCommand}" />
+                <TextBlock Text="检测到设备或点表配置已变更，点击右侧按钮立即热重载采集（不影响运行中的转发服务）。"
+                           VerticalAlignment="Center"
+                           FontSize="12" />
+            </DockPanel>
+        </Border>
+
+        <!-- Section 1: PLC Devices Header -->
+        <DockPanel Grid.Row="1" Margin="0,0,0,10">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="PLC 设备列表" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <TextBlock Text="（支持真实西门子 PLC 与内置仿真 PLC，每台独立通道互不影响）" FontSize="12" Opacity="0.6" VerticalAlignment="Center" Margin="6,0,0,0" />
+            </StackPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <ui:Button Content="一键仿真演示"
+                           Icon="{ui:SymbolIcon PlayCircle24}"
+                           Margin="0,0,8,0"
+                           ToolTip="自动创建内置仿真 PLC 与 8 个典型点位（含 Modbus 地址），零硬件快速联调"
+                           Command="{Binding CreateSimulatorDemoCommand}" />
+                <ui:Button Content="添加 PLC"
+                           Icon="{ui:SymbolIcon Add24}"
+                           Appearance="Primary"
+                           Click="AddPlc_Click" />
+            </StackPanel>
+        </DockPanel>
+
+        <!-- PLC Cards -->
+        <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding Plcs}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border Width="320"
+                                Margin="0,0,12,4"
+                                Padding="14"
+                                CornerRadius="8"
+                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,6">
+                                    <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <Border DockPanel.Dock="Right"
+                                            CornerRadius="10"
+                                            Padding="8,2"
+                                            Background="{Binding ConnectionState, Converter={StaticResource PlcStateBrush}}">
+                                        <TextBlock Text="{Binding StateText}" Foreground="White" FontSize="11" FontWeight="SemiBold" />
+                                    </Border>
+                                </DockPanel>
+
+                                <TextBlock FontFamily="Consolas" FontSize="13" Text="{Binding IpAddress}" Margin="0,0,0,2" />
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                    <TextBlock Text="{Binding ModelText}" FontSize="12" Opacity="0.75" />
+                                    <TextBlock Text=" · " FontSize="12" Opacity="0.5" />
+                                    <TextBlock Text="{Binding RackSlotText}" FontSize="12" Opacity="0.65" />
+                                </StackPanel>
+
+                                <TextBlock Text="{Binding StatusMessage}"
+                                           FontSize="11"
+                                           Opacity="0.65"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding StatusMessage}"
+                                           Margin="0,0,0,10" />
+
+                                <DockPanel>
+                                    <ui:ToggleSwitch IsChecked="{Binding IsEnabled}"
+                                                     Click="PlcToggle_Click"
+                                                     Tag="{Binding}"
+                                                     VerticalAlignment="Center" />
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <ui:Button Content="立即重连"
+                                                   Padding="8,4"
+                                                   FontSize="12"
+                                                   Margin="0,0,4,0"
+                                                   Visibility="{Binding IsSimulator, Converter={StaticResource InvBoolToVis}}"
+                                                   ToolTip="立即唤醒重连（无需等待 2 分钟探测）"
+                                                   Command="{Binding DataContext.ReconnectPlcCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                   CommandParameter="{Binding}" />
+                                        <ui:Button Content="{Binding SimFaultButtonText}"
+                                                   Padding="8,4"
+                                                   FontSize="12"
+                                                   Margin="0,0,4,0"
+                                                   Visibility="{Binding IsSimulator, Converter={StaticResource BoolToVis}}"
+                                                   ToolTip="切换仿真 PLC 在线/断线状态，用于测试断线报警与清零策略"
+                                                   Command="{Binding DataContext.ReconnectPlcCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                   CommandParameter="{Binding}" />
+                                        <ui:Button Content="测试"
+                                                   Padding="8,4"
+                                                   FontSize="12"
+                                                   Margin="0,0,4,0"
+                                                   Command="{Binding DataContext.TestPlcConnectionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                   CommandParameter="{Binding}" />
+                                        <ui:Button Icon="{ui:SymbolIcon Edit24}"
+                                                   ToolTip="编辑设备"
+                                                   Padding="6,4"
+                                                   Margin="0,0,4,0"
+                                                   Click="EditPlc_Click"
+                                                   Tag="{Binding}" />
+                                        <ui:Button Icon="{ui:SymbolIcon Delete24}"
+                                                   ToolTip="删除设备"
+                                                   Padding="6,4"
+                                                   Command="{Binding DataContext.DeletePlcCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                   CommandParameter="{Binding}" />
+                                    </StackPanel>
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+
+        <!-- Section 2: Tag Table Toolbar (Responsive WrapPanel prevents button clipping at any DPI/resolution) -->
+        <Grid Grid.Row="4" Margin="0,0,0,8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,4">
+                    <TextBlock Text="采集点表" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" />
+                    <ComboBox Width="130"
+                              ItemsSource="{Binding PlcFilterOptions}"
+                              SelectedItem="{Binding SelectedPlcFilter}"
+                              VerticalAlignment="Center" />
+                </StackPanel>
+
+                <WrapPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <ui:Button Content="手动添加" Icon="{ui:SymbolIcon AddCircle24}" Appearance="Primary" Padding="10,6" Margin="0,0,6,4" Click="AddTag_Click" />
+                    <ui:Button Content="导入 .db" Icon="{ui:SymbolIcon ArrowUpload24}" Padding="10,6" Margin="0,0,6,4" Click="ImportDb_Click" />
+                    <ui:Button Content="导入 Excel" Icon="{ui:SymbolIcon TableSimple24}" Padding="10,6" Margin="0,0,6,4" Click="ImportExcel_Click" />
+                    <ui:Button Content="下载模板" Icon="{ui:SymbolIcon ArrowDownload24}" Padding="10,6" Margin="0,0,6,4" Click="ExportTemplate_Click" />
+                    <ui:Button Content="自动分配 Modbus" Icon="{ui:SymbolIcon NumberSymbol24}" Padding="10,6" Margin="0,0,6,4" Command="{Binding AutoAssignModbusCommand}" />
+                    <ui:Button Content="批量删除" Icon="{ui:SymbolIcon Delete24}" Padding="10,6" Margin="0,0,6,4" Click="BatchDelete_Click" />
+                    <ui:Button Content="清空" Icon="{ui:SymbolIcon Broom24}" Padding="10,6" Margin="0,0,0,4" Click="ClearAllTags_Click" />
+                </WrapPanel>
+            </DockPanel>
+        </Grid>
+
+        <!-- Modbus Conflict Warning Banner -->
+        <Border Grid.Row="5"
+                Visibility="{Binding HasModbusConflicts, Converter={StaticResource BoolToVis}}"
+                Background="#22C42B1C"
+                BorderBrush="#C42B1C"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="12,7"
+                Margin="0,0,0,8">
+            <TextBlock Text="{Binding ModbusConflictWarning}" Foreground="#C42B1C" FontSize="12" TextWrapping="Wrap" />
+        </Border>
+
+        <!-- Tag Table -->
+        <Grid Grid.Row="6">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <Border Grid.Row="0"
+                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="2">
+                <DataGrid x:Name="TagDataGrid"
+                          ItemsSource="{Binding Tags}"
+                          SelectedItem="{Binding SelectedTag}"
+                          SelectionMode="Extended"
+                          AutoGenerateColumns="False"
+                          IsReadOnly="True"
+                          CanUserAddRows="False"
+                          HeadersVisibility="Column"
+                          GridLinesVisibility="Horizontal"
+                          BorderThickness="0"
+                          Background="Transparent"
+                          RowHeight="38"
+                          CellStyle="{StaticResource CenteredDataGridCellStyle}">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="变量名" Binding="{Binding TagName}" Width="1.5*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
+                        <DataGridTextColumn Header="所属 PLC" Binding="{Binding PlcName}" Width="0.9*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
+                        <DataGridTextColumn Header="S7 地址" Binding="{Binding S7Address}" Width="1.2*" ElementStyle="{StaticResource CenteredDataGridMonoTextStyle}" />
+                        <DataGridTextColumn Header="类型" Binding="{Binding DataType}" Width="0.65*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
+                        <DataGridTextColumn Header="缩放" Binding="{Binding Scale}" Width="0.5*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
+                        <DataGridTextColumn Header="Modbus 映射" Binding="{Binding ModbusAddress}" Width="0.85*" ElementStyle="{StaticResource CenteredDataGridMonoTextStyle}" />
+                        <DataGridTextColumn Header="备注" Binding="{Binding Description}" Width="1.15*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
+                        <DataGridTemplateColumn Header="操作" Width="105">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <ui:Button Icon="{ui:SymbolIcon Edit24}"
+                                                   ToolTip="编辑点位"
+                                                   Padding="6,3"
+                                                   Margin="0,0,4,0"
+                                                   Click="EditTag_Click"
+                                                   Tag="{Binding}" />
+                                        <ui:Button Icon="{ui:SymbolIcon Delete24}"
+                                                   ToolTip="删除点位"
+                                                   Padding="6,3"
+                                                   Command="{Binding DataContext.DeleteTagCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                   CommandParameter="{Binding}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </Border>
+
+            <TextBlock Grid.Row="1"
+                       Text="{Binding StatusNotice}"
+                       FontSize="12"
+                       Opacity="0.75"
+                       Margin="4,8,0,0" />
+        </Grid>
+    </Grid>
+</UserControl>

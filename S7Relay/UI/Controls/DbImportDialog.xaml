@@ -1,0 +1,36 @@
+<ui:FluentWindow x:Class="S7Relay.UI.Controls.DbImportDialog"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="导入 .db 源文件"
+                 Icon="pack://application:,,,/Assets/app.ico"
+                 Width="420"
+                 SizeToContent="Height"
+                 WindowStartupLocation="CenterOwner"
+                 ResizeMode="NoResize"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Title="导入博途 / STEP 7 .db 源文件" ShowMaximize="False" ShowMinimize="False" />
+
+        <StackPanel Grid.Row="1" Margin="24,12,24,24">
+            <TextBlock x:Name="FileNameText" FontSize="12" Opacity="0.72" Margin="0,0,0,14" TextWrapping="Wrap" />
+
+            <TextBlock Text="导入到所属 PLC" FontWeight="SemiBold" Margin="0,0,0,6" />
+            <ComboBox x:Name="PlcCombo" Margin="0,0,0,14" />
+
+            <TextBlock Text="默认 DB 块号（若源文件未指定 DB 号时生效）" FontWeight="SemiBold" Margin="0,0,0,6" />
+            <ui:TextBox x:Name="DbNumBox" Text="1" Margin="0,0,0,16" />
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <ui:Button Content="取消" Width="88" Margin="0,0,10,0" Click="Cancel_Click" />
+                <ui:Button Content="开始解析导入" Appearance="Primary" Click="Ok_Click" />
+            </StackPanel>
+        </StackPanel>
+    </Grid>
+</ui:FluentWindow>
