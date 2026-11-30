@@ -75,29 +75,51 @@ public sealed class ConfigManager
                 Directory.CreateDirectory(dir);
             }
 
-            var plainMySqlPwd = config.MySql.Password;
-            var plainPlcPwds = config.Plcs.Select(p => p.PlcPassword).ToList();
-            try
+            // Build a detached copy with DPAPI-encrypted secrets so live in-memory credentials are never mutated
+            var snapshot = new AppConfig
             {
-                config.MySql.Password = Services.SecretProtector.Protect(plainMySqlPwd);
-                for (int i = 0; i < config.Plcs.Count; i++)
+                Plcs = config.Plcs.Select(p => new PlcConfig
                 {
-                    config.Plcs[i].PlcPassword = Services.SecretProtector.Protect(plainPlcPwds[i]);
-                }
+                    Id = p.Id,
+                    Name = p.Name,
+                    IpAddress = p.IpAddress,
+                    Model = p.Model,
+                    Protocol = p.Protocol,
+                    SecurityPolicy = p.SecurityPolicy,
+                    PlcUsername = p.PlcUsername,
+                    PlcPassword = Services.SecretProtector.Protect(p.PlcPassword),
+                    Rack = p.Rack,
+                    Slot = p.Slot,
+                    PollIntervalMs = p.PollIntervalMs,
+                    ReadTimeoutMs = p.ReadTimeoutMs,
+                    IsEnabled = p.IsEnabled
+                }).ToList(),
+                Tags = config.Tags.ToList(),
+                ModbusTcp = config.ModbusTcp,
+                HttpApi = config.HttpApi,
+                MySql = new MySqlConfig
+                {
+                    IsEnabled = config.MySql.IsEnabled,
+                    Host = config.MySql.Host,
+                    Port = config.MySql.Port,
+                    Database = config.MySql.Database,
+                    Username = config.MySql.Username,
+                    Password = Services.SecretProtector.Protect(config.MySql.Password),
+                    TableName = config.MySql.TableName,
+                    SyncIntervalMs = config.MySql.SyncIntervalMs
+                },
+                OpcUa = config.OpcUa,
+                UiRefreshIntervalMs = config.UiRefreshIntervalMs,
+                AutoStartOnLaunch = config.AutoStartOnLaunch,
+                MinimizeToTrayOnClose = config.MinimizeToTrayOnClose,
+                LaunchOnWindowsStartup = config.LaunchOnWindowsStartup,
+                IsDarkTheme = config.IsDarkTheme
+            };
 
-                var json = JsonSerializer.Serialize(config, JsonOptions);
-                var tempPath = ConfigPath + ".tmp";
-                File.WriteAllText(tempPath, json);
-                File.Move(tempPath, ConfigPath, overwrite: true);
-            }
-            finally
-            {
-                config.MySql.Password = plainMySqlPwd;
-                for (int i = 0; i < config.Plcs.Count && i < plainPlcPwds.Count; i++)
-                {
-                    config.Plcs[i].PlcPassword = plainPlcPwds[i];
-                }
-            }
+            var json = JsonSerializer.Serialize(snapshot, JsonOptions);
+            var tempPath = ConfigPath + ".tmp";
+            File.WriteAllText(tempPath, json);
+            File.Move(tempPath, ConfigPath, overwrite: true);
         }
     }
 

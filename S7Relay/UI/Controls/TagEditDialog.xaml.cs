@@ -1,23 +1,34 @@
 using System.Windows;
 using System.Windows.Controls;
 using S7Relay.Core.Models;
+using S7Relay.Core.Services;
 
 namespace S7Relay.UI.Controls;
 
 public partial class TagEditDialog
 {
     private readonly IReadOnlyList<PlcConfig> _plcs;
+    private readonly HashSet<string> _otherTagNames;
     private bool _syncingType;
 
     public TagConfig Result { get; private set; }
     public string? OriginalTagName { get; }
 
-    public TagEditDialog(IReadOnlyList<string> plcNames, TagConfig? existing = null, IReadOnlyList<PlcConfig>? plcs = null)
+    public TagEditDialog(
+        IReadOnlyList<string> plcNames,
+        TagConfig? existing = null,
+        IReadOnlyList<PlcConfig>? plcs = null,
+        IEnumerable<string>? existingTagNames = null)
     {
         InitializeComponent();
 
         _plcs = plcs ?? Array.Empty<PlcConfig>();
         OriginalTagName = existing?.TagName;
+        _otherTagNames = new HashSet<string>(
+            (existingTagNames ?? Array.Empty<string>())
+                .Where(n => !string.IsNullOrWhiteSpace(n) &&
+                            (OriginalTagName is null || !n.Equals(OriginalTagName, StringComparison.OrdinalIgnoreCase))),
+            StringComparer.OrdinalIgnoreCase);
         Result = existing is null
             ? new TagConfig { PlcName = plcNames.FirstOrDefault() ?? "PLC_1" }
             : new TagConfig
@@ -202,6 +213,11 @@ public partial class TagEditDialog
             ShowError("请输入变量名。");
             return;
         }
+        if (_otherTagNames.Contains(tagName))
+        {
+            ShowError($"已存在名为“{tagName}”的变量，请使用唯一的变量名。");
+            return;
+        }
 
         var mode = GetAddressingMode();
         var dataType = (mode == TagAddressingMode.Symbolic ? SymbolicTypeCombo.SelectedItem : TypeCombo.SelectedItem) is TagDataType dt
@@ -257,6 +273,11 @@ public partial class TagEditDialog
             if (!int.TryParse(ModbusBox.Text.Trim(), out int m) || m < 0)
             {
                 ShowError("Modbus 映射地址必须为非负整数（如 40001 或 0）。");
+                return;
+            }
+            if (dataType != TagDataType.String && !ModbusAddressHelper.IsValidHoldingRegisterAddress(m, dataType))
+            {
+                ShowError("Modbus 映射地址超出保持寄存器范围（有效范围：0~40000 或 40001~105536）。");
                 return;
             }
             modbusAddr = m;

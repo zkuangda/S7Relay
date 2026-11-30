@@ -1,5 +1,6 @@
 using System.Windows;
 using S7Relay.Core;
+using S7Relay.Core.Services;
 using Wpf.Ui.Appearance;
 
 namespace S7Relay;
@@ -7,6 +8,7 @@ namespace S7Relay;
 public partial class App : System.Windows.Application
 {
     private Mutex? _singleInstanceMutex;
+    private bool _ownsSingleInstanceMutex;
     private GatewayHost? _host;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -14,6 +16,7 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
 
         _singleInstanceMutex = new Mutex(true, "Global\\S7Relay_SingleInstance_Mutex", out bool createdNew);
+        _ownsSingleInstanceMutex = createdNew;
         if (!createdNew)
         {
             System.Windows.MessageBox.Show(
@@ -26,6 +29,7 @@ public partial class App : System.Windows.Application
         }
 
         _host = new GatewayHost();
+        AutoStartService.SyncPathIfEnabled(_host.Config.LaunchOnWindowsStartup);
 
         ApplicationThemeManager.Apply(_host.Config.IsDarkTheme ? ApplicationTheme.Dark : ApplicationTheme.Light);
 
@@ -40,7 +44,14 @@ public partial class App : System.Windows.Application
             bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
             var mainWindow = new MainWindow(_host, startMinimized);
             MainWindow = mainWindow;
-            mainWindow.Show();
+            if (startMinimized)
+            {
+                _ = mainWindow.StartMinimizedAsync();
+            }
+            else
+            {
+                mainWindow.Show();
+            }
         }
         catch (Exception ex)
         {
@@ -50,14 +61,21 @@ public partial class App : System.Windows.Application
                 "启动错误",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
+            try { _host.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+            _host = null;
             Shutdown(-1);
         }
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _singleInstanceMutex?.ReleaseMutex();
+        if (_ownsSingleInstanceMutex)
+        {
+            try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
+            _ownsSingleInstanceMutex = false;
+        }
         _singleInstanceMutex?.Dispose();
+        _singleInstanceMutex = null;
         base.OnExit(e);
     }
 }

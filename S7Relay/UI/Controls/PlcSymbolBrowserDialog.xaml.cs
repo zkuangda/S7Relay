@@ -17,6 +17,7 @@ public partial class PlcSymbolBrowserDialog
     private readonly ObservableCollection<SelectableSymbolRow> _filteredRows = new();
     private CancellationTokenSource? _scanCts;
     private bool _isScanning;
+    private bool _suppressFilterEvents;
     private string _scannedPlcName = string.Empty;
 
     public string SelectedPlcName { get; private set; } = string.Empty;
@@ -74,9 +75,17 @@ public partial class PlcSymbolBrowserDialog
             _allRows.Clear();
             _filteredRows.Clear();
             _scannedPlcName = string.Empty;
-            BlockFilterCombo.Items.Clear();
-            BlockFilterCombo.Items.Add(AllBlocksLabel);
-            BlockFilterCombo.SelectedIndex = 0;
+            _suppressFilterEvents = true;
+            try
+            {
+                BlockFilterCombo.Items.Clear();
+                BlockFilterCombo.Items.Add(AllBlocksLabel);
+                BlockFilterCombo.SelectedIndex = 0;
+            }
+            finally
+            {
+                _suppressFilterEvents = false;
+            }
             UpdateSelectionCountOnly();
             StatusText.Text = $"已切换至 {current}，请点击「连接并扫描」获取该设备的最新变量树。";
         }
@@ -110,13 +119,21 @@ public partial class PlcSymbolBrowserDialog
                 _allRows.Add(new SelectableSymbolRow(sym));
             }
 
-            BlockFilterCombo.Items.Clear();
-            BlockFilterCombo.Items.Add(AllBlocksLabel);
-            foreach (var group in _allRows.Select(r => r.BlockGroup).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(g => g))
+            _suppressFilterEvents = true;
+            try
             {
-                BlockFilterCombo.Items.Add(group);
+                BlockFilterCombo.Items.Clear();
+                BlockFilterCombo.Items.Add(AllBlocksLabel);
+                foreach (var group in _allRows.Select(r => r.BlockGroup).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(g => g))
+                {
+                    BlockFilterCombo.Items.Add(group);
+                }
+                BlockFilterCombo.SelectedIndex = 0;
             }
-            BlockFilterCombo.SelectedIndex = 0;
+            finally
+            {
+                _suppressFilterEvents = false;
+            }
 
             ApplyFilter();
             UpdateSelectionSummary(snapshot);
@@ -134,12 +151,19 @@ public partial class PlcSymbolBrowserDialog
             _isScanning = false;
             ScanButton.IsEnabled = true;
             PlcCombo.IsEnabled = true;
+            UpdateSelectionCountOnly();
         }
     }
 
-    private void Filter_Changed(object sender, TextChangedEventArgs e) => ApplyFilter();
+    private void Filter_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (!_suppressFilterEvents) ApplyFilter();
+    }
 
-    private void BlockFilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => ApplyFilter();
+    private void BlockFilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_suppressFilterEvents) ApplyFilter();
+    }
 
     private void ApplyFilter()
     {

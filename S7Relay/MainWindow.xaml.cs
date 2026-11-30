@@ -12,6 +12,8 @@ public partial class MainWindow
     private readonly MainViewModel _viewModel;
     private readonly TrayIconService _tray;
     private bool _allowRealExit;
+    private bool _isShuttingDown;
+    private bool _autoStartTriggered;
 
     public MainWindow(GatewayHost host, bool startMinimized)
     {
@@ -34,14 +36,28 @@ public partial class MainWindow
         _tray.ShowMainWindowRequested += () => Dispatcher.Invoke(RestoreFromTray);
         _tray.ExitRequested += () => Dispatcher.Invoke(ConfirmAndExit);
 
+        if (startMinimized)
+        {
+            _viewModel.SetUiRefreshActive(false);
+        }
+
         Loaded += async (_, _) =>
         {
-            if (startMinimized)
-            {
-                Hide();
-            }
-            await _viewModel.AutoStartIfConfiguredAsync();
+            await EnsureAutoStartOnceAsync();
         };
+    }
+
+    public async Task StartMinimizedAsync()
+    {
+        _viewModel.SetUiRefreshActive(false);
+        await EnsureAutoStartOnceAsync();
+    }
+
+    private async Task EnsureAutoStartOnceAsync()
+    {
+        if (_autoStartTriggered) return;
+        _autoStartTriggered = true;
+        await _viewModel.AutoStartIfConfiguredAsync();
     }
 
     private void AdaptWindowToScreenWorkArea()
@@ -72,6 +88,7 @@ public partial class MainWindow
         {
             WindowState = WindowState.Normal;
         }
+        _viewModel.SetUiRefreshActive(true);
         Activate();
     }
 
@@ -82,6 +99,8 @@ public partial class MainWindow
 
     private async void ConfirmAndExit()
     {
+        if (_isShuttingDown) return;
+
         var result = System.Windows.MessageBox.Show(
             "确定要彻底退出 S7Relay 吗？\n退出后将停止所有 PLC 数据采集与转发服务。",
             "确认退出",
@@ -90,31 +109,44 @@ public partial class MainWindow
 
         if (result != MessageBoxResult.Yes) return;
 
-        _allowRealExit = true;
-        _viewModel.Dispose();
-        _tray.Dispose();
-        await _host.DisposeAsync();
-        System.Windows.Application.Current.Shutdown();
+        await ShutdownAppAsync();
     }
 
-    protected override async void OnClosing(CancelEventArgs e)
+    private async Task ShutdownAppAsync()
     {
-        if (!_allowRealExit && _host.Config.MinimizeToTrayOnClose)
+        if (_isShuttingDown) return;
+        _isShuttingDown = true;
+        _allowRealExit = true;
+        try
         {
-            e.Cancel = true;
-            Hide();
-            _tray.ShowMinimizedNoticeOnce();
-            return;
-        }
-
-        if (!_allowRealExit)
-        {
-            _allowRealExit = true;
             _viewModel.Dispose();
             _tray.Dispose();
             await _host.DisposeAsync();
         }
+        finally
+        {
+            System.Windows.Application.Current.Shutdown();
+        }
+    }
 
-        base.OnClosing(e);
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (_allowRealExit)
+        {
+            base.OnClosing(e);
+            return;
+        }
+
+        e.Cancel = true;
+
+        if (_host.Config.MinimizeToTrayOnClose)
+        {
+            Hide();
+            _viewModel.SetUiRefreshActive(false);
+            _tray.ShowMinimizedNoticeOnce();
+            return;
+        }
+
+        _ = ShutdownAppAsync();
     }
 }

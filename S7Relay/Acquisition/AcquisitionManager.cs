@@ -110,14 +110,14 @@ public sealed class AcquisitionManager
         }
     }
 
-    public Dictionary<string, (PlcConnectionState State, string Message, string ActiveProtocol)> GetPlcStatuses()
+    public Dictionary<string, (PlcConnectionState State, string Message, string ActiveProtocol, bool IsSimulatingDisconnect)> GetPlcStatuses()
     {
         lock (_lock)
         {
-            var dict = new Dictionary<string, (PlcConnectionState, string, string)>(StringComparer.OrdinalIgnoreCase);
+            var dict = new Dictionary<string, (PlcConnectionState, string, string, bool)>(StringComparer.OrdinalIgnoreCase);
             foreach (var p in _pollers)
             {
-                dict[p.PlcName] = (p.State, p.LastMessage, p.ActiveProtocolLabel);
+                dict[p.PlcName] = (p.State, p.LastMessage, p.ActiveProtocolLabel, p.IsSimulatingDisconnect);
             }
             return dict;
         }

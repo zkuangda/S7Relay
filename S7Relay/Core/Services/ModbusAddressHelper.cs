@@ -8,6 +8,16 @@ namespace S7Relay.Core.Services;
 /// </summary>
 public static class ModbusAddressHelper
 {
+    public const int MaxHoldingRegisters = 65536;
+
+    public static bool IsValidHoldingRegisterAddress(int address, TagDataType dataType)
+    {
+        if (address < 0) return false;
+        int startIdx = ModbusTcpForwarder.NormalizeHoldingRegisterIndex(address);
+        int regCount = dataType.GetModbusRegisterCount();
+        return startIdx >= 0 && startIdx + regCount <= MaxHoldingRegisters;
+    }
+
     public static List<string> DetectConflicts(IEnumerable<TagConfig> tags)
     {
         var conflicts = new List<string>();
@@ -18,8 +28,15 @@ public static class ModbusAddressHelper
             if (!tag.ModbusAddress.HasValue || tag.DataType == TagDataType.String)
                 continue;
 
-            int startIdx = ModbusTcpForwarder.NormalizeHoldingRegisterIndex(tag.ModbusAddress.Value);
+            int rawAddr = tag.ModbusAddress.Value;
+            int startIdx = ModbusTcpForwarder.NormalizeHoldingRegisterIndex(rawAddr);
             int regCount = tag.DataType.GetModbusRegisterCount();
+
+            if (rawAddr < 0 || startIdx < 0 || startIdx + regCount > MaxHoldingRegisters)
+            {
+                conflicts.Add($"点位 {tag.TagName} 的 Modbus 地址 {rawAddr} 超出保持寄存器范围（有效：0~40000 或 40001~105536）");
+                continue;
+            }
 
             for (int i = 0; i < regCount; i++)
             {

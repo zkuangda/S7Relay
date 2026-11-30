@@ -71,7 +71,7 @@ flowchart LR
 ## 🚀 快速开始
 
 ### 方式一：直接下载使用（推荐）
-1. 前往 [Releases 页面](https://github.com/zkuangda/S7Relay/releases/latest) 下载 `S7Relay-v2.0.0-win-x64.zip`。
+1. 前往 [Releases 页面](https://github.com/zkuangda/S7Relay/releases/latest) 下载 `S7Relay-v2.1.0-win-x64.zip`。
 2. 解压后直接双击 **`S7Relay.exe`** 即可运行（Windows 11 x64 免安装环境）。
 3. 首次体验可在 **「设备与点表」** 页面点击 **【一键仿真演示】**，再点击顶部 **【启动服务】** 即可查看实时数据并测试各转发协议。
 

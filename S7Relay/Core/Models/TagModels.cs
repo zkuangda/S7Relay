@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace S7Relay.Core.Models;
 
 public class PlcConfig
@@ -17,6 +19,23 @@ public class PlcConfig
     public bool IsEnabled { get; set; } = true;
 
     public PlcProtocolMode EffectiveProtocol => Model.NormalizeProtocol(Protocol);
+
+    public PlcConfig Clone() => new()
+    {
+        Id = Id,
+        Name = Name,
+        IpAddress = IpAddress,
+        Model = Model,
+        Protocol = Protocol,
+        SecurityPolicy = SecurityPolicy,
+        PlcUsername = PlcUsername,
+        PlcPassword = PlcPassword,
+        Rack = Rack,
+        Slot = Slot,
+        PollIntervalMs = PollIntervalMs,
+        ReadTimeoutMs = ReadTimeoutMs,
+        IsEnabled = IsEnabled
+    };
 }
 
 public class TagConfig
@@ -102,11 +121,34 @@ public class TagConfig
             return false;
         }
 
-        // Allow "4.0" from TIA Portal exports for non-bool types
+        // Allow integer "4" or TIA Portal "4.0" for non-bool types; reject malformed suffixes like "4.5" or "4.abc"
         var dotIdx = trimmed.IndexOf('.');
-        var bytePart = dotIdx >= 0 ? trimmed[..dotIdx] : trimmed;
-        return int.TryParse(bytePart, out byteOffset) && byteOffset >= 0;
+        if (dotIdx < 0)
+        {
+            return int.TryParse(trimmed, out byteOffset) && byteOffset >= 0;
+        }
+
+        var bytePart = trimmed[..dotIdx];
+        var fracPart = trimmed[(dotIdx + 1)..];
+        return fracPart == "0" && int.TryParse(bytePart, out byteOffset) && byteOffset >= 0;
     }
+
+    public TagConfig Clone() => new()
+    {
+        TagName = TagName,
+        PlcName = PlcName,
+        AddressingMode = AddressingMode,
+        SymbolPath = SymbolPath,
+        Area = Area,
+        DbNumber = DbNumber,
+        ByteOffset = ByteOffset,
+        BitOffset = BitOffset,
+        DataType = DataType,
+        StringLength = StringLength,
+        Scale = Scale,
+        ModbusAddress = ModbusAddress,
+        Description = Description
+    };
 }
 
 public class TagRuntimeData
@@ -128,8 +170,9 @@ public class TagRuntimeData
             return Value switch
             {
                 bool b => b ? "True" : "False",
-                float f => f.ToString("0.###"),
-                double d => d.ToString("0.###"),
+                float f => float.IsFinite(f) ? f.ToString("0.######", CultureInfo.InvariantCulture) : f.ToString(CultureInfo.InvariantCulture),
+                double d => double.IsFinite(d) ? d.ToString("0.######", CultureInfo.InvariantCulture) : d.ToString(CultureInfo.InvariantCulture),
+                IFormattable fmt => fmt.ToString(null, CultureInfo.InvariantCulture),
                 _ => Value.ToString() ?? "--"
             };
         }

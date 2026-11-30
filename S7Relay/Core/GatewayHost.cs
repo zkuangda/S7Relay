@@ -22,6 +22,8 @@ public sealed class GatewayHost : IAsyncDisposable
     public MySqlForwarder MySqlForwarder { get; }
     public OpcUaForwarder OpcUaForwarder { get; }
 
+    private volatile IReadOnlyList<TagConfig> _tagsSnapshot = Array.Empty<TagConfig>();
+
     public bool IsRunning { get; private set; }
     public DateTime? StartedAt { get; private set; }
 
@@ -29,12 +31,13 @@ public sealed class GatewayHost : IAsyncDisposable
     {
         ConfigManager = new ConfigManager(configPath);
         Config = ConfigManager.Load();
+        _tagsSnapshot = Config.Tags.ToList();
         TagHub = new TagHub();
         Logger = new AppLogger(logDir);
         Acquisition = new AcquisitionManager(TagHub, Logger);
         Forwarding = new ForwardingManager();
 
-        ModbusForwarder = new ModbusTcpForwarder(TagHub, () => Config.ModbusTcp, () => Config.Tags, Logger);
+        ModbusForwarder = new ModbusTcpForwarder(TagHub, () => Config.ModbusTcp, () => _tagsSnapshot, Logger);
         HttpForwarder = new HttpApiForwarder(TagHub, () => Config.HttpApi, Logger);
         MySqlForwarder = new MySqlForwarder(TagHub, () => Config.MySql, Logger);
         OpcUaForwarder = new OpcUaForwarder(TagHub, () => Config.OpcUa, Logger);
@@ -50,6 +53,7 @@ public sealed class GatewayHost : IAsyncDisposable
 
     public void SaveConfig()
     {
+        _tagsSnapshot = Config.Tags.ToList();
         ConfigManager.Save(Config);
         TagHub.SyncTags(Config.Tags);
     }
@@ -67,7 +71,8 @@ public sealed class GatewayHost : IAsyncDisposable
 
     public async Task StopAllAsync()
     {
-        if (!IsRunning && !Acquisition.IsRunning && Forwarding.RunningCount == 0)
+        bool hasActiveForwarder = Forwarding.Forwarders.Any(f => f.Status != ForwarderStatus.Stopped);
+        if (!IsRunning && !Acquisition.IsRunning && !hasActiveForwarder)
             return;
 
         await Acquisition.StopAsync();

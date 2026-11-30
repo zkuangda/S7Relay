@@ -16,12 +16,42 @@ public static class AutoStartService
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
             var value = key?.GetValue(AppName) as string;
-            return !string.IsNullOrWhiteSpace(value);
+            if (string.IsNullOrWhiteSpace(value)) return false;
+
+            var currentExe = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(currentExe)) return true;
+
+            var registeredExe = ExtractExePath(value);
+            return string.Equals(registeredExe, currentExe, StringComparison.OrdinalIgnoreCase);
         }
         catch
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// 若用户开启了开机自启但移动了单文件 exe 所在目录，启动时自动修正注册表路径。
+    /// </summary>
+    public static void SyncPathIfEnabled(bool configEnabled)
+    {
+        if (!configEnabled) return;
+        if (!IsEnabled())
+        {
+            SetEnabled(true, out _);
+        }
+    }
+
+    private static string ExtractExePath(string commandLine)
+    {
+        var trimmed = commandLine.Trim();
+        if (trimmed.StartsWith('"'))
+        {
+            int closing = trimmed.IndexOf('"', 1);
+            if (closing > 1) return trimmed[1..closing];
+        }
+        int space = trimmed.IndexOf(' ');
+        return space > 0 ? trimmed[..space] : trimmed;
     }
 
     public static bool SetEnabled(bool enable, out string? error)

@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Runtime.InteropServices;
 using FluentModbus;
 using S7Relay.Core;
 using S7Relay.Core.Models;
@@ -18,6 +19,9 @@ public sealed class ModbusTcpForwarder : IForwarder
     private readonly Func<ModbusTcpConfig> _configProvider;
     private readonly Func<IReadOnlyList<TagConfig>> _tagsProvider;
     private readonly AppLogger _logger;
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly HashSet<int> _occupiedRegisters = new();
+    private byte[] _activeUnitIds = [0, 1, 255];
 
     private ModbusTcpServer? _server;
     private CancellationTokenSource? _cts;
@@ -46,70 +50,120 @@ public sealed class ModbusTcpForwarder : IForwarder
         _logger = logger;
     }
 
-    public Task StartAsync(CancellationToken ct = default)
+    public async Task StartAsync(CancellationToken ct = default)
     {
-        if (Status == ForwarderStatus.Running) return Task.CompletedTask;
-
-        var cfg = _configProvider();
-        Status = ForwarderStatus.Starting;
-        StatusMessage = "正在启动...";
-
+        await _lifecycleLock.WaitAsync(ct);
         try
         {
-            var server = new ModbusTcpServer
+            if (Status is ForwarderStatus.Running or ForwarderStatus.Starting) return;
+
+            var cfg = _configProvider();
+            Status = ForwarderStatus.Starting;
+            StatusMessage = "正在启动...";
+
+            try
             {
-                EnableRaisingEvents = false
-            };
+                var server = new ModbusTcpServer
+                {
+                    EnableRaisingEvents = false
+                };
 
-            server.Start(new IPEndPoint(IPAddress.Any, cfg.Port));
-            _server = server;
-            _cts = new CancellationTokenSource();
-            _syncTask = Task.Run(() => SyncLoopAsync(_cts.Token));
+                // If configured UnitId is 0, keep FluentModbus in single-unit mode so UnitId=0 works.
+                // Otherwise register configured UnitId (default 1) and standard 255 in multi-unit mode.
+                if (cfg.UnitId == 0)
+                {
+                    _activeUnitIds = [0];
+                }
+                else
+                {
+                    var orderedUnits = new List<byte> { cfg.UnitId };
+                    if (cfg.UnitId != 255) orderedUnits.Add(255);
 
-            Status = ForwarderStatus.Running;
-            StatusMessage = $"监听端口 {cfg.Port}（字节序：{cfg.ByteOrder}）";
-            _logger.Info(Name, $"Modbus TCP 服务已启动，端口：{cfg.Port}，字节序：{cfg.ByteOrder}");
+                    var activeUnits = new List<byte>();
+                    foreach (var uid in orderedUnits)
+                    {
+                        try
+                        {
+                            server.AddUnit(uid);
+                            activeUnits.Add(uid);
+                        }
+                        catch
+                        {
+                            try
+                            {
+                                _ = server.GetHoldingRegisters(uid);
+                                activeUnits.Add(uid);
+                            }
+                            catch
+                            {
+                                // Unit ID not supported in current server mode
+                            }
+                        }
+                    }
+                    if (activeUnits.Count == 0) activeUnits.Add(0);
+                    _activeUnitIds = activeUnits.ToArray();
+                }
+
+                server.Start(new IPEndPoint(IPAddress.Any, cfg.Port));
+                _server = server;
+                _cts = new CancellationTokenSource();
+                _syncTask = Task.Run(() => SyncLoopAsync(_cts.Token));
+
+                Status = ForwarderStatus.Running;
+                StatusMessage = $"监听端口 {cfg.Port}（UnitId：{cfg.UnitId}，字节序：{cfg.ByteOrder}）";
+                _logger.Info(Name, $"Modbus TCP 服务已启动，端口：{cfg.Port}，UnitId：{cfg.UnitId}，字节序：{cfg.ByteOrder}");
+            }
+            catch (Exception ex)
+            {
+                Status = ForwarderStatus.Error;
+                StatusMessage = ErrorTranslator.TranslatePortError(cfg.Port, ex);
+                _logger.Error(Name, StatusMessage, ex);
+                CleanupServer();
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            Status = ForwarderStatus.Error;
-            StatusMessage = ErrorTranslator.TranslatePortError(cfg.Port, ex);
-            _logger.Error(Name, StatusMessage, ex);
-            CleanupServer();
+            _lifecycleLock.Release();
         }
-
-        return Task.CompletedTask;
     }
 
     public async Task StopAsync()
     {
-        if (_cts is not null)
+        await _lifecycleLock.WaitAsync();
+        try
         {
-            try
+            if (_cts is not null)
             {
-                await _cts.CancelAsync();
-                if (_syncTask is not null)
+                try
                 {
-                    await _syncTask.WaitAsync(TimeSpan.FromSeconds(3));
+                    await _cts.CancelAsync();
+                    if (_syncTask is not null)
+                    {
+                        await _syncTask.WaitAsync(TimeSpan.FromSeconds(3));
+                    }
                 }
+                catch
+                {
+                    // ignore
+                }
+                _cts.Dispose();
+                _cts = null;
+                _syncTask = null;
             }
-            catch
+
+            if (_server is not null)
             {
-                // ignore
+                CleanupServer();
+                _logger.Info(Name, "Modbus TCP 服务已停止");
             }
-            _cts.Dispose();
-            _cts = null;
-            _syncTask = null;
-        }
 
-        if (_server is not null)
+            Status = ForwarderStatus.Stopped;
+            StatusMessage = "已停止";
+        }
+        finally
         {
-            CleanupServer();
-            _logger.Info(Name, "Modbus TCP 服务已停止");
+            _lifecycleLock.Release();
         }
-
-        Status = ForwarderStatus.Stopped;
-        StatusMessage = "已停止";
     }
 
     private void CleanupServer()
@@ -124,6 +178,7 @@ public sealed class ModbusTcpForwarder : IForwarder
             // ignore
         }
         _server = null;
+        _occupiedRegisters.Clear();
     }
 
     private async Task SyncLoopAsync(CancellationToken ct)
@@ -157,41 +212,89 @@ public sealed class ModbusTcpForwarder : IForwarder
         if (server is null) return;
 
         var cfg = _configProvider();
-        var mappedTags = _tagsProvider().Where(t => t.ModbusAddress.HasValue).ToList();
-        if (mappedTags.Count == 0) return;
+        var rawTags = _tagsProvider();
+        var mappedTags = new List<TagConfig>();
+        for (int i = 0; i < rawTags.Count; i++)
+        {
+            var t = rawTags[i];
+            if (t.ModbusAddress.HasValue && t.DataType != TagDataType.String)
+                mappedTags.Add(t);
+        }
 
         lock (server.Lock)
         {
-            var registers = server.GetHoldingRegisters();
+            if (mappedTags.Count == 0 && _occupiedRegisters.Count == 0)
+                return;
+
+            var currentRegisters = new HashSet<int>();
+            var writes = new List<(int RegIndex, ushort[] Words)>(mappedTags.Count);
 
             foreach (var tag in mappedTags)
             {
-                if (tag.DataType == TagDataType.String) continue;
+                int rawAddr = tag.ModbusAddress!.Value;
+                if (rawAddr < 0) continue;
+
+                int regIndex = NormalizeHoldingRegisterIndex(rawAddr);
+                int regCount = tag.DataType.GetModbusRegisterCount();
+                if (regIndex < 0 || regIndex + regCount > ModbusAddressHelper.MaxHoldingRegisters)
+                    continue;
+
+                for (int i = 0; i < regCount; i++) currentRegisters.Add(regIndex + i);
+
                 if (!_tagHub.TryGet(tag.TagName, out var runtime) || runtime is null)
                     continue;
 
-                int regIndex = NormalizeHoldingRegisterIndex(tag.ModbusAddress!.Value);
-                int regCount = tag.DataType.GetModbusRegisterCount();
-                if (regIndex < 0 || regIndex + regCount > registers.Length)
-                    continue;
-
-                if (runtime.Quality is TagQuality.Disconnected or TagQuality.Bad)
+                if (runtime.Quality is TagQuality.Disconnected or TagQuality.Bad or TagQuality.NotStarted)
                 {
                     if (cfg.ClearRegistersOnDisconnect)
                     {
-                        for (int i = 0; i < regCount; i++) registers[regIndex + i] = 0;
+                        writes.Add((regIndex, new ushort[regCount]));
                     }
                     continue;
                 }
 
                 if (runtime.Value is null) continue;
 
-                var packed = PackToRegisters(runtime.Value, tag.DataType, cfg.ByteOrder);
-                for (int i = 0; i < packed.Length; i++)
+                try
                 {
-                    registers[regIndex + i] = unchecked((short)packed[i]);
+                    var packed = PackToRegisters(runtime.Value, tag.DataType, cfg.ByteOrder);
+                    writes.Add((regIndex, packed));
+                }
+                catch
+                {
+                    // Isolate single malformed tag value so remaining registers continue updating
                 }
             }
+
+            var staleIndices = _occupiedRegisters.Where(idx => !currentRegisters.Contains(idx)).ToList();
+
+            // Write registers in standard Modbus Big-Endian wire byte order across all active unit IDs
+            foreach (var uid in _activeUnitIds)
+            {
+                var regBytes = MemoryMarshal.AsBytes(server.GetHoldingRegisters(uid));
+                int maxRegs = regBytes.Length / 2;
+
+                foreach (var (regIndex, words) in writes)
+                {
+                    if (regIndex < 0 || regIndex + words.Length > maxRegs) continue;
+                    for (int i = 0; i < words.Length; i++)
+                    {
+                        BinaryPrimitives.WriteUInt16BigEndian(regBytes.Slice((regIndex + i) * 2, 2), words[i]);
+                    }
+                }
+
+                foreach (var staleIdx in staleIndices)
+                {
+                    if (staleIdx >= 0 && staleIdx < maxRegs)
+                    {
+                        regBytes[staleIdx * 2] = 0;
+                        regBytes[staleIdx * 2 + 1] = 0;
+                    }
+                }
+            }
+
+            _occupiedRegisters.Clear();
+            foreach (var idx in currentRegisters) _occupiedRegisters.Add(idx);
         }
     }
 
@@ -203,6 +306,20 @@ public sealed class ModbusTcpForwarder : IForwarder
         return modbusAddress >= 40001 ? modbusAddress - 40001 : modbusAddress;
     }
 
+    private static bool TryGetFiniteDouble(object value, out double result)
+    {
+        try
+        {
+            result = Convert.ToDouble(value);
+            return double.IsFinite(result);
+        }
+        catch
+        {
+            result = 0;
+            return false;
+        }
+    }
+
     /// <summary>
     /// 将点位值编码为 1 或 2 个 16 位保持寄存器（遵循所选 32 位字节序）。
     /// </summary>
@@ -211,22 +328,37 @@ public sealed class ModbusTcpForwarder : IForwarder
         switch (dataType)
         {
             case TagDataType.Bool:
-                bool b = Convert.ToBoolean(value);
-                return [b ? (ushort)1 : (ushort)0];
+                try
+                {
+                    bool b = Convert.ToBoolean(value);
+                    return [b ? (ushort)1 : (ushort)0];
+                }
+                catch
+                {
+                    return [0];
+                }
 
             case TagDataType.Byte:
-                return [Convert.ToUInt16(Math.Clamp(Convert.ToDouble(value), 0, 255))];
+                return TryGetFiniteDouble(value, out double bVal)
+                    ? [Convert.ToUInt16(Math.Clamp(bVal, 0, 255))]
+                    : [0];
 
             case TagDataType.Word:
-                return [Convert.ToUInt16(Math.Clamp(Convert.ToDouble(value), 0, ushort.MaxValue))];
+                return TryGetFiniteDouble(value, out double wVal)
+                    ? [Convert.ToUInt16(Math.Clamp(wVal, 0, ushort.MaxValue))]
+                    : [0];
 
             case TagDataType.Int:
-                short s = Convert.ToInt16(Math.Clamp(Convert.ToDouble(value), short.MinValue, short.MaxValue));
+            {
+                if (!TryGetFiniteDouble(value, out double i16Val)) return [0];
+                short s = Convert.ToInt16(Math.Clamp(i16Val, short.MinValue, short.MaxValue));
                 return [unchecked((ushort)s)];
+            }
 
             case TagDataType.DWord:
             {
-                uint u = Convert.ToUInt32(Math.Clamp(Convert.ToDouble(value), 0, uint.MaxValue));
+                if (!TryGetFiniteDouble(value, out double u32Val)) return [0, 0];
+                uint u = Convert.ToUInt32(Math.Clamp(u32Val, 0, uint.MaxValue));
                 Span<byte> buf = stackalloc byte[4];
                 BinaryPrimitives.WriteUInt32BigEndian(buf, u);
                 return Reorder32BitToRegisters(buf, byteOrder);
@@ -234,7 +366,8 @@ public sealed class ModbusTcpForwarder : IForwarder
 
             case TagDataType.DInt:
             {
-                int i = Convert.ToInt32(Math.Clamp(Convert.ToDouble(value), int.MinValue, int.MaxValue));
+                if (!TryGetFiniteDouble(value, out double i32Val)) return [0, 0];
+                int i = Convert.ToInt32(Math.Clamp(i32Val, int.MinValue, int.MaxValue));
                 Span<byte> buf = stackalloc byte[4];
                 BinaryPrimitives.WriteInt32BigEndian(buf, i);
                 return Reorder32BitToRegisters(buf, byteOrder);
@@ -242,7 +375,15 @@ public sealed class ModbusTcpForwarder : IForwarder
 
             case TagDataType.Real:
             {
-                float f = Convert.ToSingle(value);
+                float f;
+                try
+                {
+                    f = value is float fv ? fv : Convert.ToSingle(value);
+                }
+                catch
+                {
+                    f = 0f;
+                }
                 Span<byte> buf = stackalloc byte[4];
                 BinaryPrimitives.WriteSingleBigEndian(buf, f);
                 return Reorder32BitToRegisters(buf, byteOrder);

@@ -20,10 +20,12 @@ public sealed record DbParseResult(
 /// </summary>
 public static partial class DbSourceParser
 {
+    private const int MaxArrayExpansion = 4096;
+
     [GeneratedRegex(@"DATA_BLOCK\s+(?:""(?<name>[^""]+)""|DB(?<num>\d+)|(?<raw>\S+))", RegexOptions.IgnoreCase)]
     private static partial Regex DataBlockHeaderRegex();
 
-    [GeneratedRegex(@"^(?:""(?<qname>[^""]+)""|(?<name>[A-Za-z_][A-Za-z0-9_]*))\s*:\s*(?<type>.+)$")]
+    [GeneratedRegex(@"^(?:""(?<qname>[^""]+)""|(?<name>[\p{L}_][\p{L}\p{Nd}_]*))\s*:\s*(?<type>.+)$")]
     private static partial Regex FieldDeclarationRegex();
 
     [GeneratedRegex(@"^ARRAY\s*\[\s*(?<low>-?\d+)\s*\.\.\s*(?<high>-?\d+)\s*\]\s*OF\s+(?<elem>.+)$", RegexOptions.IgnoreCase)]
@@ -32,8 +34,8 @@ public static partial class DbSourceParser
     [GeneratedRegex(@"\{[^}]*\}")]
     private static partial Regex BraceAttributeRegex();
 
-    [GeneratedRegex(@"\(\*.*?\*\)")]
-    private static partial Regex BlockCommentRegex();
+    [GeneratedRegex(@"^VAR(?:\s+(?:RETAIN|NON_RETAIN))?$", RegexOptions.IgnoreCase)]
+    private static partial Regex VarBlockHeaderRegex();
 
     public static DbParseResult ParseFile(string filePath, string plcName, int defaultDbNumber = 1)
     {
@@ -51,7 +53,8 @@ public static partial class DbSourceParser
         var lines = content.Replace("\r\n", "\n").Split('\n');
         int dbNumber = defaultDbNumber;
 
-        bool insideVarOrStruct = false;
+        bool insideVar = false;
+        bool inBlockComment = false;
         int structDepth = 0;
         var prefixStack = new Stack<string>();
         int byteOffset = 0;
@@ -59,17 +62,7 @@ public static partial class DbSourceParser
 
         foreach (var rawLine in lines)
         {
-            // Extract inline // comment
-            string description = string.Empty;
-            string line = rawLine;
-            int commentIdx = line.IndexOf("//", StringComparison.Ordinal);
-            if (commentIdx >= 0)
-            {
-                description = line[(commentIdx + 2)..].Trim();
-                line = line[..commentIdx];
-            }
-
-            line = BlockCommentRegex().Replace(line, string.Empty);
+            string line = StripLineComments(rawLine, ref inBlockComment, out string description);
             line = BraceAttributeRegex().Replace(line, string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(line)) continue;
 
@@ -96,15 +89,16 @@ public static partial class DbSourceParser
                 continue;
             }
 
-            if (line.Equals("VAR", StringComparison.OrdinalIgnoreCase) ||
-                line.Equals("STRUCT", StringComparison.OrdinalIgnoreCase))
+            if (VarBlockHeaderRegex().IsMatch(line))
             {
-                insideVarOrStruct = true;
-                if (line.Equals("STRUCT", StringComparison.OrdinalIgnoreCase))
-                {
-                    AlignToEvenByte(ref byteOffset, ref bitOffset);
-                    structDepth++;
-                }
+                insideVar = true;
+                continue;
+            }
+
+            if (line.Equals("STRUCT", StringComparison.OrdinalIgnoreCase))
+            {
+                AlignToEvenByte(ref byteOffset, ref bitOffset);
+                structDepth++;
                 continue;
             }
 
@@ -113,24 +107,29 @@ public static partial class DbSourceParser
                 AlignToEvenByte(ref byteOffset, ref bitOffset);
                 if (structDepth > 0) structDepth--;
                 if (prefixStack.Count > 0) prefixStack.Pop();
-                if (structDepth == 0) insideVarOrStruct = false;
                 continue;
             }
 
-            if (line.StartsWith("END_VAR", StringComparison.OrdinalIgnoreCase) ||
-                line.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase) ||
-                line.StartsWith("END_DATA_BLOCK", StringComparison.OrdinalIgnoreCase))
+            if (line.StartsWith("END_VAR", StringComparison.OrdinalIgnoreCase))
             {
-                insideVarOrStruct = false;
-                if (line.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase))
-                {
-                    // Initial value section begins, stop parsing declarations
-                    break;
-                }
+                insideVar = false;
                 continue;
             }
 
-            if (!insideVarOrStruct) continue;
+            if (line.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase))
+            {
+                // Initial value section begins, stop parsing declarations
+                break;
+            }
+
+            if (line.StartsWith("END_DATA_BLOCK", StringComparison.OrdinalIgnoreCase))
+            {
+                insideVar = false;
+                structDepth = 0;
+                continue;
+            }
+
+            if (!insideVar && structDepth == 0) continue;
 
             // Remove trailing semicolon
             var cleanLine = line.TrimEnd(';').Trim();
@@ -163,16 +162,64 @@ public static partial class DbSourceParser
             var arrMatch = ArrayTypeRegex().Match(typePart);
             if (arrMatch.Success)
             {
-                int low = int.Parse(arrMatch.Groups["low"].Value);
-                int high = int.Parse(arrMatch.Groups["high"].Value);
+                if (!long.TryParse(arrMatch.Groups["low"].Value, out long low) ||
+                    !long.TryParse(arrMatch.Groups["high"].Value, out long high) ||
+                    high < low)
+                {
+                    warnings.Add($"跳过无效数组范围：{fieldName} : {typePart}");
+                    continue;
+                }
+
                 string elemTypeStr = arrMatch.Groups["elem"].Value.Trim();
+                long countLong = high - low + 1;
 
                 // S7 classic arrays start on even byte boundary
                 AlignToEvenByte(ref byteOffset, ref bitOffset);
 
+                if (countLong > MaxArrayExpansion)
+                {
+                    // Guard against OOM on huge arrays while preserving subsequent byte alignment when size is known
+                    if (TryMapS7Type(elemTypeStr, out var hugeElemType))
+                    {
+                        long byteSpan = hugeElemType == TagDataType.Bool
+                            ? (countLong + 7) / 8
+                            : countLong * hugeElemType.GetByteSize();
+                        if (byteSpan <= int.MaxValue - byteOffset)
+                        {
+                            byteOffset += (int)byteSpan;
+                            AlignToEvenByte(ref byteOffset, ref bitOffset);
+                        }
+                    }
+                    else if (TryParseStringLength(elemTypeStr, out int hugeStrLen))
+                    {
+                        int stride = Math.Clamp(hugeStrLen, 1, 254) + 2;
+                        if (stride % 2 != 0) stride++;
+                        long byteSpan = countLong * stride;
+                        if (byteSpan <= int.MaxValue - byteOffset)
+                        {
+                            byteOffset += (int)byteSpan;
+                            AlignToEvenByte(ref byteOffset, ref bitOffset);
+                        }
+                    }
+                    else if (TryGetKnownUnsupportedByteSize(elemTypeStr, out int hugeKnownBytes))
+                    {
+                        long byteSpan = countLong * hugeKnownBytes;
+                        if (byteSpan <= int.MaxValue - byteOffset)
+                        {
+                            byteOffset += (int)byteSpan;
+                            AlignToEvenByte(ref byteOffset, ref bitOffset);
+                        }
+                    }
+                    warnings.Add($"数组 {fieldName} 元素数量（{countLong}）超过单数组展开上限 {MaxArrayExpansion}，已跳过展开并保留偏移对齐");
+                    continue;
+                }
+
+                int lowInt = (int)low;
+                int highInt = (int)high;
+
                 if (TryMapS7Type(elemTypeStr, out var elemType))
                 {
-                    for (int idx = low; idx <= high; idx++)
+                    for (int idx = lowInt; idx <= highInt; idx++)
                     {
                         var fullName = BuildFullName(prefixStack, $"{fieldName}_{idx}");
                         AllocateAndAddTag(tags, fullName, plcName, dbNumber, elemType, description, ref byteOffset, ref bitOffset);
@@ -180,9 +227,39 @@ public static partial class DbSourceParser
                     // Arrays end aligned to even byte
                     AlignToEvenByte(ref byteOffset, ref bitOffset);
                 }
+                else if (TryParseStringLength(elemTypeStr, out int elemStrLen))
+                {
+                    int clampedElemLen = Math.Clamp(elemStrLen, 1, 254);
+                    for (int idx = lowInt; idx <= highInt; idx++)
+                    {
+                        AlignToEvenByte(ref byteOffset, ref bitOffset);
+                        var fullName = BuildFullName(prefixStack, $"{fieldName}_{idx}");
+                        tags.Add(new TagConfig
+                        {
+                            TagName = fullName,
+                            PlcName = plcName,
+                            Area = PlcMemoryArea.DB,
+                            DbNumber = dbNumber,
+                            ByteOffset = byteOffset,
+                            BitOffset = 0,
+                            DataType = TagDataType.String,
+                            StringLength = clampedElemLen,
+                            Scale = 1.0,
+                            Description = description
+                        });
+                        byteOffset += clampedElemLen + 2;
+                    }
+                    AlignToEvenByte(ref byteOffset, ref bitOffset);
+                }
+                else if (TryGetKnownUnsupportedByteSize(elemTypeStr, out int elemKnownBytes))
+                {
+                    byteOffset += (int)countLong * elemKnownBytes;
+                    AlignToEvenByte(ref byteOffset, ref bitOffset);
+                    warnings.Add($"跳过暂不支持的数组元素类型：{fieldName} : {typePart}（已按 {elemKnownBytes} 字节/元素保留偏移对齐）");
+                }
                 else
                 {
-                    warnings.Add($"跳过不支持的数组元素类型：{fieldName} : {typePart}");
+                    warnings.Add($"跳过不支持的数组元素类型：{fieldName} : {typePart}（未知类型大小，后续字段偏移可能偏移）");
                 }
                 continue;
             }
@@ -196,6 +273,7 @@ public static partial class DbSourceParser
             else if (TryParseStringLength(typePart, out int strMaxLen))
             {
                 AlignToEvenByte(ref byteOffset, ref bitOffset);
+                int clampedLen = Math.Clamp(strMaxLen, 1, 254);
                 var fullName = BuildFullName(prefixStack, fieldName);
                 tags.Add(new TagConfig
                 {
@@ -206,15 +284,21 @@ public static partial class DbSourceParser
                     ByteOffset = byteOffset,
                     BitOffset = 0,
                     DataType = TagDataType.String,
-                    StringLength = Math.Clamp(strMaxLen, 1, 254),
+                    StringLength = clampedLen,
                     Scale = 1.0,
                     Description = description
                 });
-                byteOffset += strMaxLen + 2; // S7 String = 2 header bytes + maxLen
+                byteOffset += clampedLen + 2; // S7 String = 2 header bytes + maxLen
+            }
+            else if (TryGetKnownUnsupportedByteSize(typePart, out int knownBytes))
+            {
+                AlignToEvenByte(ref byteOffset, ref bitOffset);
+                byteOffset += knownBytes;
+                warnings.Add($"跳过暂不支持的数据类型：{fieldName} : {typePart}（已按 {knownBytes} 字节保留后续偏移对齐）");
             }
             else
             {
-                warnings.Add($"跳过暂不支持的数据类型：{fieldName} : {typePart}");
+                warnings.Add($"跳过暂不支持的数据类型：{fieldName} : {typePart}（未知类型大小，后续字段偏移可能偏移）");
             }
         }
 
@@ -366,5 +450,88 @@ public static partial class DbSourceParser
             return true;
         }
         return false;
+    }
+
+    private static bool TryGetKnownUnsupportedByteSize(string typeStr, out int byteSize)
+    {
+        var upper = typeStr.Trim().ToUpperInvariant();
+        switch (upper)
+        {
+            case "WCHAR":
+                byteSize = 2;
+                return true;
+            case "LREAL":
+            case "LINT":
+            case "ULINT":
+            case "LWORD":
+            case "DATE_AND_TIME":
+            case "DT":
+            case "LTIME":
+            case "LTOD":
+            case "LTIME_OF_DAY":
+            case "LDT":
+                byteSize = 8;
+                return true;
+            case "DTL":
+                byteSize = 12;
+                return true;
+            case "WSTRING":
+                byteSize = (254 + 2) * 2;
+                return true;
+        }
+
+        var wMatch = Regex.Match(upper, @"^WSTRING\s*\[\s*(\d+)\s*\]$");
+        if (wMatch.Success && int.TryParse(wMatch.Groups[1].Value, out int wLen) && wLen > 0)
+        {
+            byteSize = (wLen + 2) * 2;
+            return true;
+        }
+
+        byteSize = 0;
+        return false;
+    }
+
+    private static string StripLineComments(string rawLine, ref bool inBlockComment, out string inlineComment)
+    {
+        inlineComment = string.Empty;
+        var sb = new System.Text.StringBuilder(rawLine.Length);
+        int i = 0;
+        while (i < rawLine.Length)
+        {
+            if (inBlockComment)
+            {
+                int endIdx = rawLine.IndexOf("*)", i, StringComparison.Ordinal);
+                if (endIdx < 0)
+                {
+                    return sb.ToString();
+                }
+                inBlockComment = false;
+                i = endIdx + 2;
+                continue;
+            }
+
+            int slashIdx = rawLine.IndexOf("//", i, StringComparison.Ordinal);
+            int blockIdx = rawLine.IndexOf("(*", i, StringComparison.Ordinal);
+
+            if (slashIdx >= 0 && (blockIdx < 0 || slashIdx < blockIdx))
+            {
+                sb.Append(rawLine, i, slashIdx - i);
+                inlineComment = rawLine[(slashIdx + 2)..].Trim();
+                break;
+            }
+
+            if (blockIdx >= 0)
+            {
+                sb.Append(rawLine, i, blockIdx - i);
+                inBlockComment = true;
+                i = blockIdx + 2;
+                continue;
+            }
+
+            sb.Append(rawLine, i, rawLine.Length - i);
+            break;
+        }
+
+        return sb.ToString();
     }
 }

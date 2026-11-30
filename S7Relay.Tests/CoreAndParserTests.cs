@@ -453,7 +453,7 @@ public class CoreAndParserTests
         var ver = typeof(S7Poller).Assembly.GetName().Version;
         Assert.NotNull(ver);
         Assert.Equal(2, ver!.Major);
-        Assert.Equal(0, ver.Minor);
+        Assert.Equal(1, ver.Minor);
         Assert.Equal(0, ver.Build);
     }
 
@@ -479,5 +479,357 @@ public class CoreAndParserTests
         Assert.Equal("Druck", S7PlusBrowserService.SelectPreferredComment(deOnly));
 
         Assert.Equal("Station1.Data (DB12)", S7PlusBrowserService.ExtractBlockGroup("\"Station1.Data\".Motor.Speed", "8A0E000C.1"));
+    }
+
+    [Fact]
+    public void DbSourceParser_VarBlockWithNestedStruct_ParsesFieldsAfterEndStructAndKnownUnsupportedSizes()
+    {
+        const string dbSource = """
+            DATA_BLOCK "DB20"
+            { S7_Optimized_Access := 'FALSE' }
+            VERSION : 0.1
+            VAR RETAIN
+                Motor : STRUCT
+                    Run : Bool;
+                    Speed : Int;
+                END_STRUCT;
+                TankTemp : Real;
+                CreatedAt : DTL;
+                FinalWord : Word;
+            END_VAR
+            BEGIN
+            END_DATA_BLOCK
+            """;
+
+        var result = DbSourceParser.ParseContent(dbSource, "PLC_1", defaultDbNumber: 1);
+
+        Assert.Equal(20, result.DetectedDbNumber);
+        var byName = result.Tags.ToDictionary(t => t.TagName);
+        Assert.Equal("DB20.DBX0.0", byName["Motor.Run"].S7Address);
+        Assert.Equal("DB20.DBW2", byName["Motor.Speed"].S7Address);
+        // After Motor (ends at byte 4), TankTemp must still be parsed inside VAR block!
+        Assert.True(byName.ContainsKey("TankTemp"));
+        Assert.Equal("DB20.DBD4", byName["TankTemp"].S7Address);
+        // DTL occupies 12 bytes (8..20), so FinalWord must start at byte 20
+        Assert.True(byName.ContainsKey("FinalWord"));
+        Assert.Equal("DB20.DBW20", byName["FinalWord"].S7Address);
+        Assert.Single(result.Warnings);
+    }
+
+    [Fact]
+    public void ExcelTagParser_ExportAndImport_PreservesCustomStringLength()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"s7relay_strlen_{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            var original = new List<TagConfig>
+            {
+                new() { TagName = "Classic_Str", PlcName = "PLC_1", Area = PlcMemoryArea.DB, DbNumber = 1, ByteOffset = 0, DataType = TagDataType.String, StringLength = 64 },
+                new() { TagName = "Sym_Str", PlcName = "PLC_1", AddressingMode = TagAddressingMode.Symbolic, SymbolPath = "DB1.OrderCode", DataType = TagDataType.String, StringLength = 100 }
+            };
+
+            ExcelTagParser.ExportTemplate(tempFile, original);
+            var imported = ExcelTagParser.Import(tempFile);
+
+            Assert.Empty(imported.Warnings);
+            Assert.Equal(2, imported.Tags.Count);
+            Assert.Equal(64, imported.Tags[0].StringLength);
+            Assert.Equal("DB1.STRING0[64]", imported.Tags[0].S7Address);
+            Assert.Equal(100, imported.Tags[1].StringLength);
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public async Task ConfigManager_Save_NeverMutatesInMemorySecrets()
+    {
+        var tempPath = Path.Combine(Path.GetTempPath(), $"s7relay_race_{Guid.NewGuid():N}.json");
+        try
+        {
+            var mgr = new ConfigManager(tempPath);
+            var cfg = ConfigManager.CreateDefaultConfig();
+            cfg.MySql.Password = "PlainMySqlPwd!";
+            cfg.Plcs[0].PlcPassword = "PlainPlcPwd!";
+
+            bool sawCiphertextInMemory = false;
+            using var cts = new CancellationTokenSource();
+            var readerTask = Task.Run(() =>
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    if (cfg.MySql.Password.StartsWith("dpapi:", StringComparison.Ordinal) ||
+                        cfg.Plcs[0].PlcPassword.StartsWith("dpapi:", StringComparison.Ordinal))
+                    {
+                        sawCiphertextInMemory = true;
+                        break;
+                    }
+                }
+            });
+
+            for (int i = 0; i < 20; i++)
+            {
+                mgr.Save(cfg);
+            }
+
+            await cts.CancelAsync();
+            await readerTask.WaitAsync(TimeSpan.FromSeconds(2));
+
+            Assert.False(sawCiphertextInMemory);
+            Assert.Equal("PlainMySqlPwd!", cfg.MySql.Password);
+            Assert.Equal("PlainPlcPwd!", cfg.Plcs[0].PlcPassword);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    [Fact]
+    public void TagHub_SyncTags_ClonesExistingEntryWithoutInPlaceMutation()
+    {
+        var hub = new TagHub();
+        hub.SyncTags([new TagConfig { TagName = "T1", PlcName = "PLC_1", DbNumber = 1, ByteOffset = 0, DataType = TagDataType.Int }]);
+        Assert.True(hub.TryGet("T1", out var before));
+        Assert.Equal("DB1.DBW0", before!.S7Address);
+
+        hub.SyncTags([new TagConfig { TagName = "T1", PlcName = "PLC_2", DbNumber = 2, ByteOffset = 4, DataType = TagDataType.Real }]);
+        Assert.True(hub.TryGet("T1", out var after));
+
+        // Prior snapshot reference must remain untouched
+        Assert.Equal("PLC_1", before.PlcName);
+        Assert.Equal("DB1.DBW0", before.S7Address);
+        Assert.Equal("PLC_2", after!.PlcName);
+        Assert.Equal("DB2.DBD4", after.S7Address);
+    }
+
+    [Fact]
+    public async Task DevicesViewModel_DeduplicatesRenamedTagAndPreservesUserModbusOnDemo()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"s7relay_vm_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var cfgPath = Path.Combine(tempDir, "config.json");
+        var logDir = Path.Combine(tempDir, "logs");
+
+        await using var host = new GatewayHost(cfgPath, logDir);
+        try
+        {
+            var vm = new S7Relay.UI.ViewModels.DevicesAndTagsViewModel(host);
+            vm.AddOrUpdateTag(new TagConfig { TagName = "TagA", PlcName = "PLC_1", DbNumber = 1, ByteOffset = 0, DataType = TagDataType.Real, ModbusAddress = 40100 });
+            vm.AddOrUpdateTag(new TagConfig { TagName = "TagB", PlcName = "PLC_1", DbNumber = 1, ByteOffset = 4, DataType = TagDataType.Int, ModbusAddress = 40102 });
+
+            // Renaming TagA to TagB must not produce duplicate TagName entries
+            vm.AddOrUpdateTag(new TagConfig { TagName = "TagB", PlcName = "PLC_1", DbNumber = 1, ByteOffset = 8, DataType = TagDataType.Real, ModbusAddress = 40100 }, originalTagName: "TagA");
+            Assert.Single(host.Config.Tags, t => t.TagName == "TagB");
+
+            // Creating simulator demo must preserve existing TagB Modbus address (40100) and assign demo tags conflict-free
+            await vm.CreateSimulatorDemoCommand.ExecuteAsync(null);
+            var preserved = host.Config.Tags.Single(t => t.TagName == "TagB");
+            Assert.Equal(40100, preserved.ModbusAddress);
+            Assert.Empty(ModbusAddressHelper.DetectConflicts(host.Config.Tags));
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void DbSourceParser_MultiLineBlockComments_AreIgnoredWithoutShiftingOffsets()
+    {
+        const string dbSource = """
+            DATA_BLOCK DB30
+            VAR
+                (*
+                   CommentedOut1 : Real;
+                   CommentedOut2 : DInt;
+                *)
+                ActiveWord : Word; // 有效字 (* 行内块注释 *)
+                ActiveReal : Real;
+            END_VAR
+            BEGIN
+            END_DATA_BLOCK
+            """;
+
+        var result = DbSourceParser.ParseContent(dbSource, "PLC_1", defaultDbNumber: 1);
+        Assert.Equal(2, result.Tags.Count);
+        Assert.Equal("ActiveWord", result.Tags[0].TagName);
+        Assert.Equal("DB30.DBW0", result.Tags[0].S7Address);
+        Assert.Equal("ActiveReal", result.Tags[1].TagName);
+        Assert.Equal("DB30.DBD2", result.Tags[1].S7Address);
+    }
+
+    [Fact]
+    public void S7CommPlusTransport_ClassicOffsetLookup_SeparatesOverlappingBoolByteWordDWord()
+    {
+        var catalog = new List<VarInfo>
+        {
+            new() { Name = "Tag_M0_0", AccessSequence = "52.1", Softdatatype = Softdatatype.S7COMMP_SOFTDATATYPE_BOOL, NonOptAddress = 0, NonOptBitoffset = 0 },
+            new() { Name = "Tag_MB0", AccessSequence = "52.2", Softdatatype = Softdatatype.S7COMMP_SOFTDATATYPE_BYTE, NonOptAddress = 0, NonOptBitoffset = 0 },
+            new() { Name = "Tag_MW0", AccessSequence = "52.3", Softdatatype = Softdatatype.S7COMMP_SOFTDATATYPE_WORD, NonOptAddress = 0, NonOptBitoffset = 0 },
+            new() { Name = "Tag_MD0", AccessSequence = "52.4", Softdatatype = Softdatatype.S7COMMP_SOFTDATATYPE_DWORD, NonOptAddress = 0, NonOptBitoffset = 0 }
+        };
+
+        S7CommPlusTransport.BuildClassicOffsetLookup(catalog, out var lookup, out _);
+
+        Assert.True(lookup.TryGetValue((PlcMemoryArea.M, 0, 0, 0, true), out var boolCands));
+        Assert.Equal("Tag_M0_0", S7CommPlusTransport.SelectBestClassicMatch(boolCands, TagDataType.Bool)!.Name);
+
+        Assert.True(lookup.TryGetValue((PlcMemoryArea.M, 0, 0, 0, false), out var numCands));
+        Assert.Equal("Tag_MB0", S7CommPlusTransport.SelectBestClassicMatch(numCands, TagDataType.Byte)!.Name);
+        Assert.Equal("Tag_MW0", S7CommPlusTransport.SelectBestClassicMatch(numCands, TagDataType.Word)!.Name);
+        Assert.Equal("Tag_MD0", S7CommPlusTransport.SelectBestClassicMatch(numCands, TagDataType.DWord)!.Name);
+    }
+
+    [Fact]
+    public void TagConfig_TryParseOffset_RejectsMalformedNonBoolSuffixes()
+    {
+        Assert.True(TagConfig.TryParseOffset("4", TagDataType.Real, out int b1, out _));
+        Assert.Equal(4, b1);
+        Assert.True(TagConfig.TryParseOffset("4.0", TagDataType.Real, out int b2, out _));
+        Assert.Equal(4, b2);
+
+        Assert.False(TagConfig.TryParseOffset("4.5", TagDataType.Real, out _, out _));
+        Assert.False(TagConfig.TryParseOffset("4.abc", TagDataType.Int, out _, out _));
+        Assert.False(TagConfig.TryParseOffset("4.0.0", TagDataType.Word, out _, out _));
+    }
+
+    [Fact]
+    public void ModbusAddressHelper_FlagsOutOfRangeAddresses()
+    {
+        Assert.True(ModbusAddressHelper.IsValidHoldingRegisterAddress(40001, TagDataType.Real));
+        Assert.False(ModbusAddressHelper.IsValidHoldingRegisterAddress(400001, TagDataType.Int));
+        Assert.False(ModbusAddressHelper.IsValidHoldingRegisterAddress(105536, TagDataType.Real));
+
+        var conflicts = ModbusAddressHelper.DetectConflicts([
+            new TagConfig { TagName = "TooHigh", DataType = TagDataType.Int, ModbusAddress = 400001 }
+        ]);
+        Assert.Single(conflicts);
+        Assert.Contains("超出保持寄存器范围", conflicts[0]);
+    }
+
+    [Fact]
+    public void AppLogger_PreservesBracesVerbatimAndTracksSequence()
+    {
+        var logDir = Path.Combine(Path.GetTempPath(), $"s7relay_brace_{Guid.NewGuid():N}");
+        try
+        {
+            using var logger = new AppLogger(logDir);
+            long seq0 = logger.Sequence;
+            logger.Info("JSON{Test}", "Payload: {\"a\": 1, \"b\": \"{0}\"}");
+            Assert.True(logger.Sequence > seq0);
+
+            logger.Dispose();
+            var logFile = Directory.GetFiles(logDir, "s7relay-*.log").Single();
+            var content = File.ReadAllText(logFile);
+            Assert.Contains("[JSON{Test}] Payload: {\"a\": 1, \"b\": \"{0}\"}", content);
+        }
+        finally
+        {
+            if (Directory.Exists(logDir)) Directory.Delete(logDir, true);
+        }
+    }
+
+    [Fact]
+    public void DbSourceParser_CapsHugeArrayWithoutOomAndParsesChineseIdentifiers()
+    {
+        const string dbSource = """
+            DATA_BLOCK DB40
+            VAR
+                HugeArr : ARRAY[0..99999] OF Int;
+                水箱温度 : Real;
+            END_VAR
+            BEGIN
+            END_DATA_BLOCK
+            """;
+
+        var result = DbSourceParser.ParseContent(dbSource, "PLC_1", defaultDbNumber: 1);
+        Assert.Single(result.Tags);
+        Assert.Equal("水箱温度", result.Tags[0].TagName);
+        Assert.Equal("DB40.DBD200000", result.Tags[0].S7Address);
+        Assert.Single(result.Warnings);
+    }
+
+    [Fact]
+    public async Task DevicesViewModel_ImportDbForSecondPlc_DoesNotOverwriteFirstPlcTags()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"s7relay_dbimp_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var cfgPath = Path.Combine(tempDir, "config.json");
+        var logDir = Path.Combine(tempDir, "logs");
+        var dbPath = Path.Combine(tempDir, "DB1.db");
+        File.WriteAllText(dbPath, """
+            DATA_BLOCK DB1
+            VAR
+                Run : Bool;
+                Temp : Real;
+            END_VAR
+            BEGIN
+            END_DATA_BLOCK
+            """);
+
+        await using var host = new GatewayHost(cfgPath, logDir);
+        try
+        {
+            var vm = new S7Relay.UI.ViewModels.DevicesAndTagsViewModel(host);
+            vm.ImportDbFile(dbPath, "PLC_1", 1);
+            vm.ImportDbFile(dbPath, "PLC_2", 1);
+
+            Assert.Equal(4, host.Config.Tags.Count);
+            Assert.Contains(host.Config.Tags, t => t.PlcName == "PLC_1" && t.TagName == "Temp");
+            Assert.Contains(host.Config.Tags, t => t.PlcName == "PLC_2" && t.TagName == "PLC_2_Temp");
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task DevicesViewModel_DemoModbus_UsesFreeGapWhenTopRegisterOccupied()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"s7relay_gap_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var cfgPath = Path.Combine(tempDir, "config.json");
+        var logDir = Path.Combine(tempDir, "logs");
+
+        await using var host = new GatewayHost(cfgPath, logDir);
+        try
+        {
+            var vm = new S7Relay.UI.ViewModels.DevicesAndTagsViewModel(host);
+            vm.AddOrUpdateTag(new TagConfig { TagName = "TopTag", PlcName = "PLC_1", DbNumber = 1, ByteOffset = 0, DataType = TagDataType.Int, ModbusAddress = 105536 });
+
+            await vm.CreateSimulatorDemoCommand.ExecuteAsync(null);
+            Assert.Empty(ModbusAddressHelper.DetectConflicts(host.Config.Tags));
+            var simTag = host.Config.Tags.First(t => t.TagName == "Sim_Motor_Run");
+            Assert.Equal(40001, simTag.ModbusAddress);
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void TagFormattedValue_AndMySqlFormat_UseInvariantDecimalDotAndPreserveSmallValues()
+    {
+        var prevCulture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+            var runtime = new TagRuntimeData { Value = 0.0004f, DataType = TagDataType.Real };
+            Assert.Equal("0.0004", runtime.FormattedValue);
+            Assert.Equal("25.5", S7Relay.Forwarding.MySqlForwarder.FormatDbValue(25.5d));
+            Assert.Equal("0.0004", S7Relay.Forwarding.MySqlForwarder.FormatDbValue(0.0004f));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = prevCulture;
+        }
     }
 }

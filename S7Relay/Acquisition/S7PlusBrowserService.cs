@@ -109,8 +109,8 @@ public static partial class S7PlusBrowserService
             {
                 if (string.IsNullOrWhiteSpace(v.Name)) continue;
 
-                // Skip aggregate unexpanded arrays unless user chose to expand them
-                if (v.ArrayElementCount > 0 && !expandPrimitiveArrays)
+                // Skip any unexpanded aggregate array entry (expanded scalar elements have ArrayElementCount == 0)
+                if (v.ArrayElementCount > 0)
                 {
                     skipped++;
                     continue;

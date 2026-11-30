@@ -1,3 +1,4 @@
+using System.Globalization;
 using MiniExcelLibs;
 using S7Relay.Core.Models;
 
@@ -33,6 +34,9 @@ public static class ExcelTagParser
         [MiniExcelLibs.Attributes.ExcelColumnName("数据类型")]
         public string? DataType { get; set; }
 
+        [MiniExcelLibs.Attributes.ExcelColumnName("字符串长度")]
+        public string? StringLength { get; set; }
+
         [MiniExcelLibs.Attributes.ExcelColumnName("缩放系数")]
         public string? Scale { get; set; }
 
@@ -57,12 +61,13 @@ public static class ExcelTagParser
                     TagName = tag.TagName,
                     PlcName = tag.PlcName,
                     Area = tag.IsSymbolic ? "SYMBOL" : tag.Area.ToString(),
-                    DbNumber = tag.IsSymbolic ? string.Empty : (tag.Area == PlcMemoryArea.DB ? tag.DbNumber.ToString() : "0"),
+                    DbNumber = tag.IsSymbolic ? string.Empty : (tag.Area == PlcMemoryArea.DB ? tag.DbNumber.ToString(CultureInfo.InvariantCulture) : "0"),
                     Offset = tag.IsSymbolic ? string.Empty : tag.OffsetText,
                     SymbolPath = tag.IsSymbolic ? tag.SymbolPath : string.Empty,
                     DataType = tag.DataType.ToString(),
-                    Scale = tag.Scale.ToString("0.####"),
-                    ModbusAddress = tag.ModbusAddress?.ToString() ?? string.Empty,
+                    StringLength = tag.DataType == TagDataType.String ? Math.Clamp(tag.StringLength, 1, 254).ToString(CultureInfo.InvariantCulture) : string.Empty,
+                    Scale = tag.Scale.ToString("0.####", CultureInfo.InvariantCulture),
+                    ModbusAddress = tag.ModbusAddress?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
                     Description = tag.Description
                 });
             }
@@ -153,9 +158,28 @@ public static class ExcelTagParser
             }
 
             double scale = 1.0;
-            if (!string.IsNullOrWhiteSpace(row.Scale) && double.TryParse(row.Scale.Trim(), out double parsedScale) && parsedScale != 0)
+            if (!string.IsNullOrWhiteSpace(row.Scale))
             {
-                scale = parsedScale;
+                var scaleText = row.Scale.Trim();
+                if ((double.TryParse(scaleText, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedScale) ||
+                     double.TryParse(scaleText, NumberStyles.Float, CultureInfo.CurrentCulture, out parsedScale)) &&
+                    parsedScale != 0 && !double.IsNaN(parsedScale) && !double.IsInfinity(parsedScale))
+                {
+                    scale = parsedScale;
+                }
+            }
+
+            int stringLength = 32;
+            if (dataType == TagDataType.String && !string.IsNullOrWhiteSpace(row.StringLength))
+            {
+                if (int.TryParse(row.StringLength.Trim(), out int parsedLen) && parsedLen >= 1 && parsedLen <= 254)
+                {
+                    stringLength = parsedLen;
+                }
+                else
+                {
+                    warnings.Add($"第 {rowIndex} 行（{tagName}）：字符串长度无效（{row.StringLength}），已按默认 32 处理");
+                }
             }
 
             int? modbusAddr = null;
@@ -185,6 +209,7 @@ public static class ExcelTagParser
                     AddressingMode = TagAddressingMode.Symbolic,
                     SymbolPath = symbolPath,
                     DataType = dataType,
+                    StringLength = stringLength,
                     Scale = scale,
                     ModbusAddress = modbusAddr,
                     Description = row.Description?.Trim() ?? string.Empty
@@ -223,6 +248,7 @@ public static class ExcelTagParser
                 ByteOffset = byteOffset,
                 BitOffset = bitOffset,
                 DataType = dataType,
+                StringLength = stringLength,
                 Scale = scale,
                 ModbusAddress = modbusAddr,
                 Description = row.Description?.Trim() ?? string.Empty

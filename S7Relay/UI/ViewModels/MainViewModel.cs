@@ -75,6 +75,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             SyncMasterState();
             OnUiTick();
         }
+        catch (Exception ex)
+        {
+            _host.Logger.Error("系统", $"切换主服务状态失败：{ex.Message}", ex);
+            SyncMasterState();
+            OnUiTick();
+        }
         finally
         {
             IsBusy = false;
@@ -101,7 +107,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         var (online, total) = _host.Acquisition.GetOnlineSummary();
         int configuredEnabled = _host.Config.Plcs.Count(p => p.IsEnabled);
-        int effectiveTotal = total > 0 ? total : configuredEnabled;
+        int effectiveTotal = _host.Acquisition.IsRunning ? total : configuredEnabled;
         if (!_host.Acquisition.IsRunning)
         {
             PlcSummaryText = $"PLC 未运行 (0/{effectiveTotal})";
@@ -168,6 +174,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             case 3:
                 LogsVm.RefreshLogs();
                 break;
+        }
+    }
+
+    public void SetUiRefreshActive(bool active)
+    {
+        if (active)
+        {
+            if (!_uiTimer.IsEnabled)
+            {
+                _uiTimer.Start();
+            }
+            OnUiTick();
+        }
+        else
+        {
+            if (_uiTimer.IsEnabled)
+            {
+                _uiTimer.Stop();
+            }
         }
     }
 

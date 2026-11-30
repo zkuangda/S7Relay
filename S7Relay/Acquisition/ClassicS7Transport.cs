@@ -76,18 +76,26 @@ internal sealed class ClassicS7Transport : IPlcTransport
             ct.ThrowIfCancellationRequested();
             try
             {
+                using var readTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readTimeoutCts.CancelAfter(Math.Clamp(_config.ReadTimeoutMs, 500, 30000));
+
                 var bytes = await plc.ReadBytesAsync(
                     chunk.Area.ToS7DataType(),
                     chunk.Area == PlcMemoryArea.DB ? chunk.DbNumber : 0,
                     chunk.StartByte,
                     chunk.ByteLength,
-                    ct);
-                DecodeChunk(chunk, bytes, tagHub);
-                succeeded++;
+                    readTimeoutCts.Token);
+                var (chunkOk, chunkFail) = DecodeChunk(chunk, bytes, tagHub);
+                succeeded += chunkOk;
+                failed += chunkFail;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"读取数据块超时（>{_config.ReadTimeoutMs} ms）");
             }
             catch (PlcException chunkEx) when (IsIsolatedBlockError(chunkEx, plc))
             {
-                failed++;
+                failed += chunk.Tags.Count;
                 var msg = ErrorTranslator.TranslatePlcError(chunkEx);
                 foreach (var tag in chunk.Tags)
                 {
@@ -99,7 +107,7 @@ internal sealed class ClassicS7Transport : IPlcTransport
         string? warning = failed > 0
             ? (_unsupportedSymbolicTags.Count > 0 && _readChunks.Count == 0
                 ? "当前为传统 S7 协议，无法读取符号点位"
-                : $"{failed} 个数据块读取失败（请检查 DB 号或改用 S7CommPlus 协议）")
+                : $"{failed} 个点位读取或解码失败（请检查 DB 号或改用 S7CommPlus 协议）")
             : null;
 
         return new PollCycleOutcome(succeeded, failed, warning);
@@ -112,8 +120,10 @@ internal sealed class ClassicS7Transport : IPlcTransport
         return ex.ErrorCode == ErrorCode.ReadData;
     }
 
-    private static void DecodeChunk(DbReadChunk chunk, byte[] buffer, TagHub tagHub)
+    private static (int Succeeded, int Failed) DecodeChunk(DbReadChunk chunk, byte[] buffer, TagHub tagHub)
     {
+        int ok = 0;
+        int fail = 0;
         foreach (var tag in chunk.Tags)
         {
             var relOffset = tag.ByteOffset - chunk.StartByte;
@@ -122,6 +132,7 @@ internal sealed class ClassicS7Transport : IPlcTransport
             if (relOffset < 0 || relOffset + size > buffer.Length)
             {
                 tagHub.UpdateTag(tag.TagName, tag.PlcName, tag.S7Address, tag.DataType, null, TagQuality.Bad, "读取缓冲区越界");
+                fail++;
                 continue;
             }
 
@@ -130,12 +141,15 @@ internal sealed class ClassicS7Transport : IPlcTransport
                 object rawValue = S7Poller.DecodeValue(buffer.AsSpan(relOffset, size), tag.DataType, tag.BitOffset);
                 object finalValue = S7Poller.ApplyScale(rawValue, tag.Scale);
                 tagHub.UpdateTag(tag.TagName, tag.PlcName, tag.S7Address, tag.DataType, finalValue, TagQuality.Good);
+                ok++;
             }
             catch (Exception ex)
             {
                 tagHub.UpdateTag(tag.TagName, tag.PlcName, tag.S7Address, tag.DataType, null, TagQuality.Bad, $"解码失败：{ex.Message}");
+                fail++;
             }
         }
+        return (ok, fail);
     }
 
     private void CloseAndDisposePlc()

@@ -12,6 +12,9 @@ namespace S7Relay.UI.ViewModels;
 public sealed partial class LogsViewModel : ObservableObject
 {
     private readonly GatewayHost _host;
+    private bool _suppressAutoStartCallback;
+    private long _lastLogSequence = -1;
+    private string _lastAppliedFilter = string.Empty;
 
     [ObservableProperty] private string _selectedLevelFilter = "全部";
     [ObservableProperty] private bool _minimizeToTrayOnClose;
@@ -46,6 +49,8 @@ public sealed partial class LogsViewModel : ObservableObject
 
     partial void OnLaunchOnWindowsStartupChanged(bool value)
     {
+        if (_suppressAutoStartCallback) return;
+
         if (AutoStartService.SetEnabled(value, out var error))
         {
             _host.Config.LaunchOnWindowsStartup = value;
@@ -55,11 +60,28 @@ public sealed partial class LogsViewModel : ObservableObject
         else
         {
             SettingsNotice = error ?? "设置开机自启失败";
+            _suppressAutoStartCallback = true;
+            try
+            {
+                LaunchOnWindowsStartup = !value;
+            }
+            finally
+            {
+                _suppressAutoStartCallback = false;
+            }
         }
     }
 
     public void RefreshLogs()
     {
+        long currentSeq = _host.Logger.Sequence;
+        if (currentSeq == _lastLogSequence && string.Equals(_lastAppliedFilter, SelectedLevelFilter, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastLogSequence = currentSeq;
+        _lastAppliedFilter = SelectedLevelFilter;
+
         var all = _host.Logger.GetRecentLogs();
         var filtered = SelectedLevelFilter switch
         {
@@ -68,12 +90,6 @@ public sealed partial class LogsViewModel : ObservableObject
             "错误" => all.Where(l => l.Level == AppLogLevel.Error).ToList(),
             _ => all.ToList()
         };
-
-        if (Entries.Count == filtered.Count &&
-            (Entries.Count == 0 || (Entries[0].Timestamp == filtered[0].Timestamp && Entries[0].Message == filtered[0].Message)))
-        {
-            return;
-        }
 
         Entries.Clear();
         foreach (var entry in filtered)

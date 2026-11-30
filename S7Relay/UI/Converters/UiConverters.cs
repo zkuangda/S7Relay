@@ -31,6 +31,29 @@ public sealed class InvertBoolConverter : IValueConverter
         => value is bool b ? !b : false;
 }
 
+internal static class FrozenBrushes
+{
+    public static readonly SolidColorBrush Green = Freeze(255, 16, 124, 16);
+    public static readonly SolidColorBrush Red = Freeze(255, 196, 43, 28);
+    public static readonly SolidColorBrush Gray = Freeze(255, 118, 118, 118);
+    public static readonly SolidColorBrush Blue = Freeze(255, 0, 120, 212);
+    public static readonly SolidColorBrush Orange = Freeze(255, 202, 80, 16);
+
+    public static readonly SolidColorBrush PillRunBg = Freeze(40, 46, 160, 67);
+    public static readonly SolidColorBrush PillErrBg = Freeze(45, 229, 83, 75);
+    public static readonly SolidColorBrush PillIdleBg = Freeze(20, 136, 136, 136);
+    public static readonly SolidColorBrush PillRunFg = Freeze(255, 46, 160, 67);
+    public static readonly SolidColorBrush PillErrFg = Freeze(255, 229, 83, 75);
+    public static readonly SolidColorBrush PillIdleFg = Freeze(255, 140, 140, 140);
+
+    private static SolidColorBrush Freeze(byte a, byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(a, r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+}
+
 public sealed class TagQualityToBrushConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
@@ -38,10 +61,10 @@ public sealed class TagQualityToBrushConverter : IValueConverter
         return value is TagQuality q
             ? q switch
             {
-                TagQuality.Good => new SolidColorBrush(System.Windows.Media.Color.FromRgb(16, 124, 16)),
-                TagQuality.Bad => new SolidColorBrush(System.Windows.Media.Color.FromRgb(196, 43, 28)),
-                TagQuality.Disconnected => new SolidColorBrush(System.Windows.Media.Color.FromRgb(196, 43, 28)),
-                _ => new SolidColorBrush(System.Windows.Media.Color.FromRgb(118, 118, 118))
+                TagQuality.Good => FrozenBrushes.Green,
+                TagQuality.Bad => FrozenBrushes.Red,
+                TagQuality.Disconnected => FrozenBrushes.Red,
+                _ => FrozenBrushes.Gray
             }
             : System.Windows.Media.Brushes.Gray;
     }
@@ -57,10 +80,10 @@ public sealed class ForwarderStatusToBrushConverter : IValueConverter
         return value is ForwarderStatus s
             ? s switch
             {
-                ForwarderStatus.Running => new SolidColorBrush(System.Windows.Media.Color.FromRgb(16, 124, 16)),
-                ForwarderStatus.Starting => new SolidColorBrush(System.Windows.Media.Color.FromRgb(0, 120, 212)),
-                ForwarderStatus.Error => new SolidColorBrush(System.Windows.Media.Color.FromRgb(196, 43, 28)),
-                _ => new SolidColorBrush(System.Windows.Media.Color.FromRgb(118, 118, 118))
+                ForwarderStatus.Running => FrozenBrushes.Green,
+                ForwarderStatus.Starting => FrozenBrushes.Blue,
+                ForwarderStatus.Error => FrozenBrushes.Red,
+                _ => FrozenBrushes.Gray
             }
             : System.Windows.Media.Brushes.Gray;
     }
@@ -76,10 +99,10 @@ public sealed class PlcStateToBrushConverter : IValueConverter
         return value is PlcConnectionState s
             ? s switch
             {
-                PlcConnectionState.Connected => new SolidColorBrush(System.Windows.Media.Color.FromRgb(16, 124, 16)),
-                PlcConnectionState.Connecting or PlcConnectionState.Reconnecting => new SolidColorBrush(System.Windows.Media.Color.FromRgb(202, 80, 16)),
-                PlcConnectionState.Error => new SolidColorBrush(System.Windows.Media.Color.FromRgb(196, 43, 28)),
-                _ => new SolidColorBrush(System.Windows.Media.Color.FromRgb(118, 118, 118))
+                PlcConnectionState.Connected => FrozenBrushes.Green,
+                PlcConnectionState.Connecting or PlcConnectionState.Reconnecting => FrozenBrushes.Orange,
+                PlcConnectionState.Error => FrozenBrushes.Red,
+                _ => FrozenBrushes.Gray
             }
             : System.Windows.Media.Brushes.Gray;
     }
@@ -95,9 +118,9 @@ public sealed class LogLevelToBrushConverter : IValueConverter
         return value is AppLogLevel l
             ? l switch
             {
-                AppLogLevel.Error => new SolidColorBrush(System.Windows.Media.Color.FromRgb(196, 43, 28)),
-                AppLogLevel.Warning => new SolidColorBrush(System.Windows.Media.Color.FromRgb(202, 80, 16)),
-                _ => new SolidColorBrush(System.Windows.Media.Color.FromRgb(0, 120, 212))
+                AppLogLevel.Error => FrozenBrushes.Red,
+                AppLogLevel.Warning => FrozenBrushes.Orange,
+                _ => FrozenBrushes.Blue
             }
             : System.Windows.Media.Brushes.Gray;
     }
@@ -125,17 +148,17 @@ public sealed class StatusPillToBrushConverter : IValueConverter
             {
                 return level switch
                 {
-                    StatusPillLevel.Running => new SolidColorBrush(System.Windows.Media.Color.FromArgb(40, 46, 160, 67)),
-                    StatusPillLevel.Error => new SolidColorBrush(System.Windows.Media.Color.FromArgb(45, 229, 83, 75)),
-                    _ => new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, 136, 136, 136))
+                    StatusPillLevel.Running => FrozenBrushes.PillRunBg,
+                    StatusPillLevel.Error => FrozenBrushes.PillErrBg,
+                    _ => FrozenBrushes.PillIdleBg
                 };
             }
 
             return level switch
             {
-                StatusPillLevel.Running => new SolidColorBrush(System.Windows.Media.Color.FromRgb(46, 160, 67)),
-                StatusPillLevel.Error => new SolidColorBrush(System.Windows.Media.Color.FromRgb(229, 83, 75)),
-                _ => new SolidColorBrush(System.Windows.Media.Color.FromRgb(140, 140, 140))
+                StatusPillLevel.Running => FrozenBrushes.PillRunFg,
+                StatusPillLevel.Error => FrozenBrushes.PillErrFg,
+                _ => FrozenBrushes.PillIdleFg
             };
         }
 

@@ -24,6 +24,7 @@ public sealed class OpcUaForwarder : IForwarder
     private readonly TagHub _tagHub;
     private readonly Func<OpcUaConfig> _configProvider;
     private readonly AppLogger _logger;
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
 
     private S7RelayOpcUaServer? _server;
     private CancellationTokenSource? _cts;
@@ -49,90 +50,106 @@ public sealed class OpcUaForwarder : IForwarder
 
     public async Task StartAsync(CancellationToken ct = default)
     {
-        if (Status == ForwarderStatus.Running) return;
-
-        var cfg = _configProvider();
-        Status = ForwarderStatus.Starting;
-        StatusMessage = "正在初始化证书并启动 OPC UA 服务...";
-
+        await _lifecycleLock.WaitAsync(ct);
         try
         {
-            var endpointPath = string.IsNullOrWhiteSpace(cfg.EndpointPath) ? "S7Relay" : cfg.EndpointPath.Trim().Trim('/');
-            var appConfig = BuildApplicationConfiguration(cfg.Port, endpointPath, cfg.AllowAnonymous);
-            await appConfig.Validate(ApplicationType.Server);
+            if (Status is ForwarderStatus.Running or ForwarderStatus.Starting) return;
 
-            var appInstance = new ApplicationInstance
-            {
-                ApplicationName = "S7Relay OPC UA Server",
-                ApplicationType = ApplicationType.Server,
-                ApplicationConfiguration = appConfig
-            };
+            var cfg = _configProvider();
+            Status = ForwarderStatus.Starting;
+            StatusMessage = "正在初始化证书并启动 OPC UA 服务...";
 
             try
             {
-                await appInstance.CheckApplicationInstanceCertificate(silent: true, minimumKeySize: 2048);
-            }
-            catch
-            {
-                // Hostname or LAN IP changed so old certificate SAN no longer matches — regenerate cleanly
-                var ownPath = appConfig.SecurityConfiguration.ApplicationCertificate.StorePath;
-                if (Directory.Exists(ownPath))
+                var endpointPath = string.IsNullOrWhiteSpace(cfg.EndpointPath) ? "S7Relay" : cfg.EndpointPath.Trim().Trim('/');
+                var appConfig = BuildApplicationConfiguration(cfg.Port, endpointPath, cfg.AllowAnonymous);
+                await appConfig.Validate(ApplicationType.Server);
+
+                var appInstance = new ApplicationInstance
                 {
-                    Directory.Delete(ownPath, recursive: true);
+                    ApplicationName = "S7Relay OPC UA Server",
+                    ApplicationType = ApplicationType.Server,
+                    ApplicationConfiguration = appConfig
+                };
+
+                try
+                {
+                    await appInstance.CheckApplicationInstanceCertificate(silent: true, minimumKeySize: 2048);
                 }
-                await appInstance.CheckApplicationInstanceCertificate(silent: true, minimumKeySize: 2048);
+                catch
+                {
+                    // Hostname or LAN IP changed so old certificate SAN no longer matches — regenerate cleanly
+                    var ownPath = appConfig.SecurityConfiguration.ApplicationCertificate.StorePath;
+                    if (Directory.Exists(ownPath))
+                    {
+                        Directory.Delete(ownPath, recursive: true);
+                    }
+                    await appInstance.CheckApplicationInstanceCertificate(silent: true, minimumKeySize: 2048);
+                }
+
+                var server = new S7RelayOpcUaServer(_tagHub);
+                await appInstance.Start(server);
+
+                _server = server;
+                _cts = new CancellationTokenSource();
+                _syncTask = Task.Run(() => SyncLoopAsync(_cts.Token));
+
+                Status = ForwarderStatus.Running;
+                var hostName = Utils.GetHostName();
+                StatusMessage = $"监听中 (opc.tcp://{hostName}:{cfg.Port}/{endpointPath}，支持局域网与本机连接)";
+                _logger.Info(Name, $"OPC UA Server 已启动，地址：opc.tcp://{hostName}:{cfg.Port}/{endpointPath}");
             }
-
-            var server = new S7RelayOpcUaServer(_tagHub);
-            await appInstance.Start(server);
-
-            _server = server;
-            _cts = new CancellationTokenSource();
-            _syncTask = Task.Run(() => SyncLoopAsync(_cts.Token));
-
-            Status = ForwarderStatus.Running;
-            var hostName = Utils.GetHostName();
-            StatusMessage = $"监听中 (opc.tcp://{hostName}:{cfg.Port}/{endpointPath}，支持局域网与本机连接)";
-            _logger.Info(Name, $"OPC UA Server 已启动，地址：opc.tcp://{hostName}:{cfg.Port}/{endpointPath}");
+            catch (Exception ex)
+            {
+                Status = ForwarderStatus.Error;
+                StatusMessage = ErrorTranslator.TranslatePortError(cfg.Port, ex);
+                _logger.Error(Name, StatusMessage, ex);
+                CleanupServer();
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            Status = ForwarderStatus.Error;
-            StatusMessage = ErrorTranslator.TranslatePortError(cfg.Port, ex);
-            _logger.Error(Name, StatusMessage, ex);
-            CleanupServer();
+            _lifecycleLock.Release();
         }
     }
 
     public async Task StopAsync()
     {
-        if (_cts is not null)
+        await _lifecycleLock.WaitAsync();
+        try
         {
-            try
+            if (_cts is not null)
             {
-                await _cts.CancelAsync();
-                if (_syncTask is not null)
+                try
                 {
-                    await _syncTask.WaitAsync(TimeSpan.FromSeconds(3));
+                    await _cts.CancelAsync();
+                    if (_syncTask is not null)
+                    {
+                        await _syncTask.WaitAsync(TimeSpan.FromSeconds(3));
+                    }
                 }
+                catch
+                {
+                    // ignore
+                }
+                _cts.Dispose();
+                _cts = null;
+                _syncTask = null;
             }
-            catch
+
+            if (_server is not null)
             {
-                // ignore
+                CleanupServer();
+                _logger.Info(Name, "OPC UA Server 已停止");
             }
-            _cts.Dispose();
-            _cts = null;
-            _syncTask = null;
-        }
 
-        if (_server is not null)
+            Status = ForwarderStatus.Stopped;
+            StatusMessage = "已停止";
+        }
+        finally
         {
-            CleanupServer();
-            _logger.Info(Name, "OPC UA Server 已停止");
+            _lifecycleLock.Release();
         }
-
-        Status = ForwarderStatus.Stopped;
-        StatusMessage = "已停止";
     }
 
     private void CleanupServer()
@@ -187,6 +204,10 @@ public sealed class OpcUaForwarder : IForwarder
         if (allowAnonymous)
         {
             tokenPolicies.Add(new UserTokenPolicy(UserTokenType.Anonymous));
+        }
+        else
+        {
+            tokenPolicies.Add(new UserTokenPolicy(UserTokenType.Certificate));
         }
 
         var config = new ApplicationConfiguration
@@ -321,7 +342,7 @@ public sealed class OpcUaForwarder : IForwarder
         protected override ServerProperties LoadServerProperties()
         {
             var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            var verStr = ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.0.0";
+            var verStr = ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.1.0";
             return new ServerProperties
             {
                 ManufacturerName = "S7Relay",
@@ -358,7 +379,7 @@ public sealed class OpcUaForwarder : IForwarder
                     externalReferences[ObjectIds.ObjectsFolder] = references;
                 }
 
-                _rootFolder = CreateFolder(null, "S7Relay", "S7Relay");
+                _rootFolder = CreateFolder(null, "__Root.S7Relay", "S7Relay");
                 _rootFolder.AddReference(ReferenceTypes.Organizes, true, ObjectIds.ObjectsFolder);
                 references.Add(new NodeStateReference(ReferenceTypes.Organizes, false, _rootFolder.NodeId));
                 _rootFolder.EventNotifier = EventNotifiers.SubscribeToEvents;
@@ -375,10 +396,28 @@ public sealed class OpcUaForwarder : IForwarder
 
             lock (Lock)
             {
+                var activeNames = new HashSet<string>(snapshot.Select(s => s.TagName), StringComparer.OrdinalIgnoreCase);
+
+                // Remove stale nodes that were deleted or renamed via hot reload
+                foreach (var staleKey in _tagNodes.Keys.Where(k => !activeNames.Contains(k)).ToList())
+                {
+                    if (_tagNodes.TryRemove(staleKey, out var staleNode))
+                    {
+                        RemoveTagNodeLocked(staleNode);
+                    }
+                }
+
                 foreach (var item in snapshot)
                 {
                     var node = GetOrCreateTagNode(item);
-                    var opcValue = ConvertToOpcValue(item.Value, item.DataType);
+                    var expectedDataType = MapOpcDataType(item.DataType, item.Value);
+                    if (node.DataType != expectedDataType)
+                    {
+                        node.DataType = expectedDataType;
+                        node.Description = new LocalizedText("zh-CN", $"{item.PlcName} · {item.S7Address} ({item.DataType})");
+                    }
+
+                    var opcValue = ConvertToOpcValue(item.Value, item.DataType, expectedDataType);
                     var opcStatus = item.Quality switch
                     {
                         TagQuality.Good => StatusCodes.Good,
@@ -392,22 +431,60 @@ public sealed class OpcUaForwarder : IForwarder
                     node.Timestamp = item.UpdateTime.ToUniversalTime();
                     node.ClearChangeMasks(SystemContext, false);
                 }
+
+                // Clean up empty PLC folders left behind after deleting or renaming a PLC
+                var activeFolders = new HashSet<FolderState>(
+                    _tagNodes.Values.Select(n => n.Parent).OfType<FolderState>());
+                foreach (var kvp in _plcFolders.ToList())
+                {
+                    if (!activeFolders.Contains(kvp.Value) && _plcFolders.TryRemove(kvp.Key, out var emptyFolder))
+                    {
+                        _rootFolder.RemoveChild(emptyFolder);
+                        _rootFolder.ClearChangeMasks(SystemContext, false);
+                        PredefinedNodes.Remove(emptyFolder.NodeId);
+                        emptyFolder.Dispose();
+                    }
+                }
             }
+        }
+
+        private void RemoveTagNodeLocked(BaseDataVariableState node)
+        {
+            if (node.Parent is FolderState parentFolder)
+            {
+                parentFolder.RemoveChild(node);
+                parentFolder.ClearChangeMasks(SystemContext, false);
+            }
+            PredefinedNodes.Remove(node.NodeId);
+            node.Dispose();
         }
 
         private BaseDataVariableState GetOrCreateTagNode(TagRuntimeData item)
         {
-            if (_tagNodes.TryGetValue(item.TagName, out var existing))
-                return existing;
-
             var plcName = string.IsNullOrWhiteSpace(item.PlcName) ? "DefaultPLC" : item.PlcName;
+            if (_tagNodes.TryGetValue(item.TagName, out var existing))
+            {
+                if (string.Equals(existing.Parent?.BrowseName?.Name, plcName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return existing;
+                }
+
+                // Tag was reassigned to a different PLC — relocate under the new PLC folder
+                if (_tagNodes.TryRemove(item.TagName, out var moved))
+                {
+                    RemoveTagNodeLocked(moved);
+                }
+            }
+
             var plcFolder = _plcFolders.GetOrAdd(plcName, name =>
             {
-                var folder = CreateFolder(_rootFolder, $"PLC.{name}", name);
+                var folder = CreateFolder(_rootFolder, $"__PLC.{name}", name);
                 AddPredefinedNode(SystemContext, folder);
+                _rootFolder?.ClearChangeMasks(SystemContext, false);
                 return folder;
             });
 
+            var expectedDataType = MapOpcDataType(item.DataType, item.Value);
             var variable = new BaseDataVariableState(plcFolder)
             {
                 SymbolicName = item.TagName,
@@ -419,18 +496,19 @@ public sealed class OpcUaForwarder : IForwarder
                 Description = new LocalizedText("zh-CN", $"{item.PlcName} · {item.S7Address} ({item.DataType})"),
                 WriteMask = AttributeWriteMask.None,
                 UserWriteMask = AttributeWriteMask.None,
-                DataType = MapOpcDataType(item.DataType, item.Value),
+                DataType = expectedDataType,
                 ValueRank = ValueRanks.Scalar,
                 AccessLevel = AccessLevels.CurrentRead,
                 UserAccessLevel = AccessLevels.CurrentRead,
                 Historizing = false,
-                Value = ConvertToOpcValue(item.Value, item.DataType),
+                Value = ConvertToOpcValue(item.Value, item.DataType, expectedDataType),
                 StatusCode = StatusCodes.UncertainInitialValue,
                 Timestamp = DateTime.UtcNow
             };
 
             plcFolder.AddChild(variable);
             AddPredefinedNode(SystemContext, variable);
+            plcFolder.ClearChangeMasks(SystemContext, false);
             _tagNodes[item.TagName] = variable;
             return variable;
         }
@@ -472,10 +550,11 @@ public sealed class OpcUaForwarder : IForwarder
             };
         }
 
-        private static object? ConvertToOpcValue(object? value, TagDataType dataType)
+        private static object? ConvertToOpcValue(object? value, TagDataType dataType, NodeId expectedDataType)
         {
             if (value is null)
             {
+                if (expectedDataType == DataTypeIds.Double) return 0.0;
                 return dataType switch
                 {
                     TagDataType.Bool => false,
@@ -489,6 +568,12 @@ public sealed class OpcUaForwarder : IForwarder
                     _ => 0.0
                 };
             }
+
+            if (expectedDataType == DataTypeIds.Double && value is not double)
+            {
+                try { return Convert.ToDouble(value); } catch { return 0.0; }
+            }
+
             return value;
         }
     }

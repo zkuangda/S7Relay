@@ -18,6 +18,7 @@ internal sealed class S7CommPlusTransport : IPlcTransport
     private const int ReadBatchSize = 80;
     private const uint DatablockAreaBase = 0x8A0E0000;
     private const int RebindFailureThreshold = 3;
+    private static readonly TimeSpan PartialRebindCooldown = TimeSpan.FromSeconds(60);
 
     private readonly PlcConfig _config;
     private readonly IReadOnlyList<TagConfig> _tags;
@@ -25,7 +26,8 @@ internal sealed class S7CommPlusTransport : IPlcTransport
     private readonly List<BoundTag> _boundTags = new();
     private readonly List<(TagConfig Tag, string Reason)> _unresolvedTags = new();
     private string _protocolLabel = "S7CommPlus";
-    private int _consecutiveAllFailedPolls;
+    private int _consecutiveBoundFailurePolls;
+    private DateTime _lastPartialRebindUtc = DateTime.MinValue;
 
     public string ProtocolLabel => _protocolLabel;
     public bool IsConnected => _client is { IsConnected: true };
@@ -82,7 +84,8 @@ internal sealed class S7CommPlusTransport : IPlcTransport
         await DisposeClientAsync();
         _boundTags.Clear();
         _unresolvedTags.Clear();
-        _consecutiveAllFailedPolls = 0;
+        _consecutiveBoundFailurePolls = 0;
+        _lastPartialRebindUtc = DateTime.MinValue;
 
         var client = new S7CommPlusClient(BuildClientOptions(_config));
         try
@@ -114,6 +117,7 @@ internal sealed class S7CommPlusTransport : IPlcTransport
 
         int succeeded = 0;
         int failed = 0;
+        int boundFailed = 0;
 
         foreach (var (tag, reason) in _unresolvedTags)
         {
@@ -139,6 +143,7 @@ internal sealed class S7CommPlusTransport : IPlcTransport
                 if (i >= readResult.Items.Count)
                 {
                     failed++;
+                    boundFailed++;
                     tagHub.UpdateTag(bound.Config.TagName, bound.Config.PlcName, bound.Config.S7Address, bound.Config.DataType, null, TagQuality.Bad, "PLC 返回结果数量不完整");
                     continue;
                 }
@@ -147,6 +152,7 @@ internal sealed class S7CommPlusTransport : IPlcTransport
                 if (!item.IsSuccess)
                 {
                     failed++;
+                    boundFailed++;
                     var errMsg = $"S7CommPlus 读取失败（错误码 0x{item.ItemError:X}）";
                     tagHub.UpdateTag(bound.Config.TagName, bound.Config.PlcName, bound.Config.S7Address, bound.Config.DataType, null, TagQuality.Bad, errMsg);
                     continue;
@@ -168,14 +174,17 @@ internal sealed class S7CommPlusTransport : IPlcTransport
             }
         }
 
-        // Self-healing: if TIA Portal downloaded a modified DB structure, SymbolCrc becomes stale and all bound reads fail.
-        // Invalidate catalog & rebind automatically after 3 consecutive all-failed cycles.
-        if (succeeded == 0 && _boundTags.Count > 0)
+        // Self-healing: if TIA Portal downloaded a modified DB (even one out of many DBs), SymbolCrc becomes stale.
+        // Invalidate catalog & rebind automatically after 3 consecutive failed cycles (partial rebinds throttled to once/60s).
+        if (boundFailed > 0 && _boundTags.Count > 0)
         {
-            _consecutiveAllFailedPolls++;
-            if (_consecutiveAllFailedPolls >= RebindFailureThreshold)
+            _consecutiveBoundFailurePolls++;
+            bool allFailed = succeeded == 0;
+            bool cooldownElapsed = (DateTime.UtcNow - _lastPartialRebindUtc) >= PartialRebindCooldown;
+            if (_consecutiveBoundFailurePolls >= RebindFailureThreshold && (allFailed || cooldownElapsed))
             {
-                _consecutiveAllFailedPolls = 0;
+                _consecutiveBoundFailurePolls = 0;
+                if (!allFailed) _lastPartialRebindUtc = DateTime.UtcNow;
                 try
                 {
                     await client.InvalidateSymbolCatalogAsync(ct);
@@ -191,7 +200,7 @@ internal sealed class S7CommPlusTransport : IPlcTransport
         }
         else
         {
-            _consecutiveAllFailedPolls = 0;
+            _consecutiveBoundFailurePolls = 0;
         }
 
         string? warning = failed > 0 ? $"{failed} 个点位读取或符号匹配异常" : null;
@@ -227,7 +236,7 @@ internal sealed class S7CommPlusTransport : IPlcTransport
         IReadOnlyList<VarInfo>? catalog = null;
         Dictionary<string, VarInfo>? catalogByName = null;
         Dictionary<string, VarInfo>? catalogByUnquotedName = null;
-        Dictionary<(PlcMemoryArea Area, int Db, int ByteOffset, int BitOffset), VarInfo>? classicIndex = null;
+        Dictionary<(PlcMemoryArea Area, int Db, int ByteOffset, int BitOffset, bool IsBool), List<VarInfo>>? classicLookup = null;
         HashSet<int>? optimizedDbNumbers = null;
 
         if (needCatalog)
@@ -250,7 +259,7 @@ internal sealed class S7CommPlusTransport : IPlcTransport
 
             if (classicTags.Count > 0)
             {
-                BuildClassicOffsetIndex(catalog, out classicIndex, out optimizedDbNumbers);
+                BuildClassicOffsetLookup(catalog, out classicLookup, out optimizedDbNumbers);
             }
         }
 
@@ -298,15 +307,21 @@ internal sealed class S7CommPlusTransport : IPlcTransport
         foreach (var tag in classicTags)
         {
             int dbKey = tag.Area == PlcMemoryArea.DB ? tag.DbNumber : 0;
-            int bitKey = tag.DataType == TagDataType.Bool ? tag.BitOffset : 0;
+            bool isBool = tag.DataType == TagDataType.Bool;
+            int bitKey = isBool ? tag.BitOffset : 0;
 
-            if (classicIndex is not null && classicIndex.TryGetValue((tag.Area, dbKey, tag.ByteOffset, bitKey), out var matchedVar))
+            if (classicLookup is not null &&
+                classicLookup.TryGetValue((tag.Area, dbKey, tag.ByteOffset, bitKey, isBool), out var candidates))
             {
-                var created = CreatePlcTagFromVarInfo(matchedVar);
-                if (created is not null)
+                var matchedVar = SelectBestClassicMatch(candidates, tag.DataType);
+                if (matchedVar is not null)
                 {
-                    _boundTags.Add(new BoundTag(tag, created));
-                    continue;
+                    var created = CreatePlcTagFromVarInfo(matchedVar);
+                    if (created is not null)
+                    {
+                        _boundTags.Add(new BoundTag(tag, created));
+                        continue;
+                    }
                 }
             }
 
@@ -330,8 +345,37 @@ internal sealed class S7CommPlusTransport : IPlcTransport
         out Dictionary<(PlcMemoryArea Area, int Db, int ByteOffset, int BitOffset), VarInfo> index,
         out HashSet<int> optimizedDbs)
     {
+        BuildClassicOffsetLookup(catalog, out var lookup, out optimizedDbs);
         index = new Dictionary<(PlcMemoryArea, int, int, int), VarInfo>();
+        foreach (var (key, vars) in lookup)
+        {
+            if (vars.Count > 0)
+            {
+                index.TryAdd((key.Area, key.Db, key.ByteOffset, key.BitOffset), vars[0]);
+            }
+        }
+    }
+
+    internal static void BuildClassicOffsetLookup(
+        IReadOnlyList<VarInfo> catalog,
+        out Dictionary<(PlcMemoryArea Area, int Db, int ByteOffset, int BitOffset, bool IsBool), List<VarInfo>> lookup,
+        out HashSet<int> optimizedDbs)
+    {
+        lookup = new Dictionary<(PlcMemoryArea, int, int, int, bool), List<VarInfo>>();
         optimizedDbs = new HashSet<int>();
+
+        static void AddCandidate(
+            Dictionary<(PlcMemoryArea, int, int, int, bool), List<VarInfo>> map,
+            PlcMemoryArea area, int db, int byteOff, int bitOff, bool isBool, VarInfo v)
+        {
+            var k = (area, db, byteOff, bitOff, isBool);
+            if (!map.TryGetValue(k, out var list))
+            {
+                list = new List<VarInfo>();
+                map[k] = list;
+            }
+            list.Add(v);
+        }
 
         // Group DB entries to detect optimized blocks (in TIA Portal, optimized DBs have NonOptAddress == 0 across fields while OptAddress varies)
         var dbEntries = new Dictionary<int, List<VarInfo>>();
@@ -351,8 +395,9 @@ internal sealed class S7CommPlusTransport : IPlcTransport
             }
             else
             {
-                int bit = v.Softdatatype == Softdatatype.S7COMMP_SOFTDATATYPE_BOOL ? Math.Clamp(v.NonOptBitoffset, 0, 7) : 0;
-                index.TryAdd((area, 0, (int)v.NonOptAddress, bit), v);
+                bool isBool = v.Softdatatype == Softdatatype.S7COMMP_SOFTDATATYPE_BOOL;
+                int bit = isBool ? Math.Clamp(v.NonOptBitoffset, 0, 7) : 0;
+                AddCandidate(lookup, area, 0, (int)v.NonOptAddress, bit, isBool, v);
             }
         }
 
@@ -369,10 +414,34 @@ internal sealed class S7CommPlusTransport : IPlcTransport
 
             foreach (var v in vars)
             {
-                int bit = v.Softdatatype == Softdatatype.S7COMMP_SOFTDATATYPE_BOOL ? Math.Clamp(v.NonOptBitoffset, 0, 7) : 0;
-                index.TryAdd((PlcMemoryArea.DB, dbNum, (int)v.NonOptAddress, bit), v);
+                bool isBool = v.Softdatatype == Softdatatype.S7COMMP_SOFTDATATYPE_BOOL;
+                int bit = isBool ? Math.Clamp(v.NonOptBitoffset, 0, 7) : 0;
+                AddCandidate(lookup, PlcMemoryArea.DB, dbNum, (int)v.NonOptAddress, bit, isBool, v);
             }
         }
+    }
+
+    internal static VarInfo? SelectBestClassicMatch(List<VarInfo> candidates, TagDataType requestedType)
+    {
+        if (candidates.Count == 0) return null;
+        if (candidates.Count == 1) return candidates[0];
+
+        // 1. Exact mapped TagDataType match (e.g. MB0 vs MW0 vs MD0 at the same byte offset)
+        foreach (var c in candidates)
+        {
+            if (S7PlusBrowserService.TryMapSoftDataType(c.Softdatatype, out var mapped, out _) && mapped == requestedType)
+                return c;
+        }
+
+        // 2. Same byte width match (e.g. Word vs Int or DWord vs DInt/Real)
+        int targetWidth = requestedType.GetByteSize();
+        foreach (var c in candidates)
+        {
+            if (S7PlusBrowserService.TryMapSoftDataType(c.Softdatatype, out var mapped, out _) && mapped.GetByteSize() == targetWidth)
+                return c;
+        }
+
+        return candidates[0];
     }
 
     internal static bool TryParseAreaFromAccessSequence(string? accessSequence, out PlcMemoryArea area, out int dbNumber)

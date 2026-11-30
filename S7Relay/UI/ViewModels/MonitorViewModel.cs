@@ -16,7 +16,7 @@ public sealed partial class MonitorTagRow : ObservableObject
     [ObservableProperty] private TagQuality _quality = TagQuality.NotStarted;
     [ObservableProperty] private string _qualityText = "未启动";
     [ObservableProperty] private string _updateTimeText = "--";
-    [ObservableProperty] private string _errorTooltip = string.Empty;
+    [ObservableProperty] private string? _errorTooltip;
 }
 
 public sealed partial class MonitorViewModel : ObservableObject
@@ -77,7 +77,7 @@ public sealed partial class MonitorViewModel : ObservableObject
                 row.Quality = item.Quality;
                 row.QualityText = item.Quality.ToChineseText();
                 row.UpdateTimeText = item.UpdateTime.ToString("HH:mm:ss.fff");
-                row.ErrorTooltip = item.ErrorMessage ?? string.Empty;
+                row.ErrorTooltip = string.IsNullOrWhiteSpace(item.ErrorMessage) ? null : item.ErrorMessage;
             }
             return;
         }
@@ -95,7 +95,7 @@ public sealed partial class MonitorViewModel : ObservableObject
                 Quality = item.Quality,
                 QualityText = item.Quality.ToChineseText(),
                 UpdateTimeText = item.UpdateTime.ToString("HH:mm:ss.fff"),
-                ErrorTooltip = item.ErrorMessage ?? string.Empty
+                ErrorTooltip = string.IsNullOrWhiteSpace(item.ErrorMessage) ? null : item.ErrorMessage
             });
         }
     }

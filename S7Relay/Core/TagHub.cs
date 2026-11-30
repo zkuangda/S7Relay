@@ -38,10 +38,11 @@ public sealed class TagHub
                 },
                 (_, existing) =>
                 {
-                    existing.PlcName = cfg.PlcName;
-                    existing.S7Address = cfg.S7Address;
-                    existing.DataType = cfg.DataType;
-                    return existing;
+                    var updated = existing.Clone();
+                    updated.PlcName = cfg.PlcName;
+                    updated.S7Address = cfg.S7Address;
+                    updated.DataType = cfg.DataType;
+                    return updated;
                 });
         }
 

@@ -10,7 +10,7 @@ public partial class AboutView : System.Windows.Controls.UserControl
         InitializeComponent();
 
         var version = Assembly.GetExecutingAssembly().GetName().Version;
-        var verStr = version is not null ? $"{version.Major}.{version.Minor}.{version.Build}" : "2.0.0";
+        var verStr = version is not null ? $"{version.Major}.{version.Minor}.{version.Build}" : "2.1.0";
         VersionText.Text = $"v{verStr}";
         VersionDetailText.Text = $"v{verStr} (.NET 8.0 / WPF-UI)";
     }

@@ -75,14 +75,17 @@ public sealed class S7Poller : IDisposable
 
     public S7Poller(PlcConfig config, IEnumerable<TagConfig> tags, TagHub tagHub, AppLogger logger)
     {
-        _config = config;
-        _tags = tags.Where(t => string.Equals(t.PlcName, config.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+        _config = config.Clone();
+        _tags = tags
+            .Where(t => string.Equals(t.PlcName, _config.Name, StringComparison.OrdinalIgnoreCase))
+            .Select(t => t.Clone())
+            .ToList();
         _hasSymbolicTags = _tags.Any(t => t.IsSymbolic);
         _tagHub = tagHub;
         _logger = logger;
-        ActiveProtocolLabel = config.Model == PlcModel.Simulator
+        ActiveProtocolLabel = _config.Model == PlcModel.Simulator
             ? "内置仿真"
-            : config.EffectiveProtocol.ToShortBadge();
+            : _config.EffectiveProtocol.ToShortBadge();
     }
 
     public void Start()
@@ -248,6 +251,7 @@ public sealed class S7Poller : IDisposable
                 }
                 else
                 {
+                    State = PlcConnectionState.Connected;
                     if (!hasLoggedConnected || consecutiveFailures > 0)
                     {
                         _logger.Info(_config.Name, $"PLC 通信已恢复正常（{_config.IpAddress}，{_config.Model.ToDisplayName()} · {ActiveProtocolLabel}）");

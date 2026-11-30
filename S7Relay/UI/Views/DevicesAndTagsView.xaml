@@ -153,8 +153,8 @@
                                         <ui:Button Icon="{ui:SymbolIcon Delete24}"
                                                    ToolTip="删除设备"
                                                    Padding="6,4"
-                                                   Command="{Binding DataContext.DeletePlcCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                   CommandParameter="{Binding}" />
+                                                   Click="DeletePlc_Click"
+                                                   Tag="{Binding}" />
                                     </StackPanel>
                                 </DockPanel>
                             </StackPanel>

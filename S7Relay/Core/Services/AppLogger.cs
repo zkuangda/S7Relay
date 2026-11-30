@@ -35,8 +35,10 @@ public sealed class AppLogger : IDisposable
     private const int MaxMemoryLogs = 200;
     private readonly ConcurrentQueue<LogEntry> _recentLogs = new();
     private readonly Serilog.Core.Logger _serilog;
+    private long _sequence;
 
     public string LogDirectory { get; }
+    public long Sequence => Interlocked.Read(ref _sequence);
 
     public AppLogger(string? logDirectory = null)
     {
@@ -72,19 +74,19 @@ public sealed class AppLogger : IDisposable
         {
             _recentLogs.TryDequeue(out _);
         }
+        Interlocked.Increment(ref _sequence);
 
-        var fullMessage = $"[{source}] {message}";
         switch (level)
         {
             case AppLogLevel.Info:
-                _serilog.Information(fullMessage);
+                _serilog.Information("[{Source:l}] {Message:l}", source, message);
                 break;
             case AppLogLevel.Warning:
-                _serilog.Warning(fullMessage);
+                _serilog.Warning("[{Source:l}] {Message:l}", source, message);
                 break;
             case AppLogLevel.Error:
-                if (ex is not null) _serilog.Error(ex, fullMessage);
-                else _serilog.Error(fullMessage);
+                if (ex is not null) _serilog.Error(ex, "[{Source:l}] {Message:l}", source, message);
+                else _serilog.Error("[{Source:l}] {Message:l}", source, message);
                 break;
         }
     }
@@ -97,6 +99,7 @@ public sealed class AppLogger : IDisposable
     public void ClearMemoryLogs()
     {
         while (_recentLogs.TryDequeue(out _)) { }
+        Interlocked.Increment(ref _sequence);
     }
 
     public void Dispose()

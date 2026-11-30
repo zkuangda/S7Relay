@@ -6,6 +6,7 @@ using S7Relay.Acquisition.Parsers;
 using S7Relay.Core;
 using S7Relay.Core.Models;
 using S7Relay.Core.Services;
+using S7Relay.Forwarding;
 
 namespace S7Relay.UI.ViewModels;
 
@@ -148,6 +149,10 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
                 card.StateText = st.State.ToChineseText();
                 card.StatusMessage = st.Message;
                 card.ProtocolBadge = st.ActiveProtocol;
+                if (card.IsSimulator)
+                {
+                    card.SimFaultButtonText = st.IsSimulatingDisconnect ? "恢复在线" : "模拟断线";
+                }
             }
             else
             {
@@ -155,6 +160,10 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
                 card.StateText = card.IsEnabled ? "未启动" : "已禁用";
                 card.StatusMessage = card.IsEnabled ? "等待启动采集" : "已禁用此设备";
                 card.ProtocolBadge = card.IsSimulator ? "内置仿真" : card.Model.EffectiveProtocol.ToShortBadge();
+                if (card.IsSimulator)
+                {
+                    card.SimFaultButtonText = "模拟断线";
+                }
             }
         }
     }
@@ -166,15 +175,24 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
         {
             _host.Config.Plcs.Add(config);
         }
-        else if (!string.IsNullOrWhiteSpace(originalPlcName) &&
-                 !originalPlcName.Equals(config.Name, StringComparison.OrdinalIgnoreCase))
+        else
         {
-            foreach (var tag in _host.Config.Tags)
+            int idx = _host.Config.Plcs.FindIndex(p =>
+                (!string.IsNullOrWhiteSpace(config.Id) && p.Id == config.Id) ||
+                (!string.IsNullOrWhiteSpace(originalPlcName) && p.Name.Equals(originalPlcName, StringComparison.OrdinalIgnoreCase)));
+            if (idx >= 0) _host.Config.Plcs[idx] = config;
+            else _host.Config.Plcs.Add(config);
+
+            if (!string.IsNullOrWhiteSpace(originalPlcName) &&
+                !originalPlcName.Equals(config.Name, StringComparison.OrdinalIgnoreCase))
             {
-                if (tag.PlcName.Equals(originalPlcName, StringComparison.OrdinalIgnoreCase))
+                foreach (var tag in _host.Config.Tags)
                 {
-                    tag.PlcName = config.Name;
-                    migratedTags++;
+                    if (tag.PlcName.Equals(originalPlcName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        tag.PlcName = config.Name;
+                        migratedTags++;
+                    }
                 }
             }
         }
@@ -190,15 +208,27 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
         _host.Logger.Info("设备配置", StatusNotice);
     }
 
+    public int CountTagsForPlc(string plcName) =>
+        _host.Config.Tags.Count(t => t.PlcName.Equals(plcName, StringComparison.OrdinalIgnoreCase));
+
     [RelayCommand]
-    private void DeletePlc(PlcCardItem? card)
+    private void DeletePlc(PlcCardItem? card) => DeletePlcWithOptions(card, removeAssociatedTags: false);
+
+    public void DeletePlcWithOptions(PlcCardItem? card, bool removeAssociatedTags)
     {
         if (card is null) return;
         _host.Config.Plcs.Remove(card.Model);
+        int removedTags = 0;
+        if (removeAssociatedTags)
+        {
+            removedTags = _host.Config.Tags.RemoveAll(t => t.PlcName.Equals(card.Name, StringComparison.OrdinalIgnoreCase));
+        }
         _host.SaveConfig();
         ReloadFromConfig();
         MarkConfigChangedIfRunning();
-        StatusNotice = $"已删除设备 {card.Name}";
+        StatusNotice = removedTags > 0
+            ? $"已删除设备 {card.Name} 及关联的 {removedTags} 个点位"
+            : $"已删除设备 {card.Name}";
         _host.Logger.Info("设备配置", StatusNotice);
     }
 
@@ -238,7 +268,8 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
     private async Task CreateSimulatorDemoAsync()
     {
         const string simPlcName = "Sim_PLC";
-        if (!_host.Config.Plcs.Any(p => p.Name.Equals(simPlcName, StringComparison.OrdinalIgnoreCase)))
+        var existingSim = _host.Config.Plcs.FirstOrDefault(p => p.Name.Equals(simPlcName, StringComparison.OrdinalIgnoreCase));
+        if (existingSim is null)
         {
             _host.Config.Plcs.Add(new PlcConfig
             {
@@ -248,6 +279,10 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
                 PollIntervalMs = 500,
                 IsEnabled = true
             });
+        }
+        else if (existingSim.Model == PlcModel.Simulator && !existingSim.IsEnabled)
+        {
+            existingSim.IsEnabled = true;
         }
 
         var demoTags = new List<TagConfig>
@@ -262,8 +297,51 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
             new() { TagName = "Sim_Batch_SN", PlcName = simPlcName, Area = PlcMemoryArea.DB, DbNumber = 1, ByteOffset = 24, DataType = TagDataType.String, StringLength = 32, Description = "仿真：工单条码字符串" }
         };
 
+        var demoNames = demoTags.Select(t => t.TagName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int neededRegs = demoTags
+            .Where(t => t.DataType != TagDataType.String)
+            .Sum(t => t.DataType.GetModbusRegisterCount());
+
+        var occupied = new HashSet<int>();
+        int nextFreeIdx = 0;
+        foreach (var existing in _host.Config.Tags)
+        {
+            if (demoNames.Contains(existing.TagName)) continue;
+            if (!existing.ModbusAddress.HasValue || existing.DataType == TagDataType.String) continue;
+            int startIdx = ModbusTcpForwarder.NormalizeHoldingRegisterIndex(existing.ModbusAddress.Value);
+            int regCount = existing.DataType.GetModbusRegisterCount();
+            if (startIdx < 0 || startIdx + regCount > ModbusAddressHelper.MaxHoldingRegisters) continue;
+            for (int i = 0; i < regCount; i++) occupied.Add(startIdx + i);
+            if (startIdx + regCount > nextFreeIdx) nextFreeIdx = startIdx + regCount;
+        }
+
+        int assignStartIdx = nextFreeIdx;
+        if (assignStartIdx + neededRegs > ModbusAddressHelper.MaxHoldingRegisters)
+        {
+            // Existing tags sit near the top of the register range; find first contiguous free gap from 0
+            assignStartIdx = -1;
+            int run = 0;
+            for (int idx = 0; idx < ModbusAddressHelper.MaxHoldingRegisters; idx++)
+            {
+                if (occupied.Contains(idx))
+                {
+                    run = 0;
+                    continue;
+                }
+                run++;
+                if (run >= neededRegs)
+                {
+                    assignStartIdx = idx - neededRegs + 1;
+                    break;
+                }
+            }
+        }
+
+        if (assignStartIdx >= 0)
+        {
+            ModbusAddressHelper.AutoAssign(demoTags, 40001 + assignStartIdx);
+        }
         MergeTags(demoTags);
-        ModbusAddressHelper.AutoAssign(_host.Config.Tags, 40001);
         _host.SaveConfig();
         ReloadFromConfig();
 
@@ -311,6 +389,16 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
         if (!string.IsNullOrWhiteSpace(originalTagName))
         {
             var idx = _host.Config.Tags.FindIndex(t => t.TagName.Equals(originalTagName, StringComparison.OrdinalIgnoreCase));
+            // Remove any other colliding entry with the new tag name to guarantee global uniqueness
+            for (int i = _host.Config.Tags.Count - 1; i >= 0; i--)
+            {
+                if (i != idx && _host.Config.Tags[i].TagName.Equals(tag.TagName, StringComparison.OrdinalIgnoreCase))
+                {
+                    _host.Config.Tags.RemoveAt(i);
+                    if (i < idx) idx--;
+                }
+            }
+
             if (idx >= 0) _host.Config.Tags[idx] = tag;
             else _host.Config.Tags.Add(tag);
         }
@@ -369,6 +457,28 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
         _host.Logger.Info("点表管理", StatusNotice);
     }
 
+    public bool IsFilteredToSinglePlc =>
+        !string.IsNullOrWhiteSpace(SelectedPlcFilter) && SelectedPlcFilter != AllPlcFilter;
+
+    public void ClearVisibleTags()
+    {
+        if (!IsFilteredToSinglePlc)
+        {
+            ClearAllTags();
+            return;
+        }
+
+        var plcName = SelectedPlcFilter;
+        int removed = _host.Config.Tags.RemoveAll(t => t.PlcName.Equals(plcName, StringComparison.OrdinalIgnoreCase));
+        if (removed == 0) return;
+
+        _host.SaveConfig();
+        ReloadFromConfig();
+        MarkConfigChangedIfRunning();
+        StatusNotice = $"已清空 {plcName} 下的 {removed} 个点位";
+        _host.Logger.Info("点表管理", StatusNotice);
+    }
+
     [RelayCommand]
     private void AutoAssignModbus()
     {
@@ -382,7 +492,8 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
     public (int Imported, List<string> Warnings) ImportDbFile(string filePath, string plcName, int defaultDbNumber)
     {
         var result = DbSourceParser.ParseFile(filePath, plcName, defaultDbNumber);
-        int count = MergeTags(result.Tags);
+        var normalized = NormalizeIncomingTagsForPlc(result.Tags, plcName);
+        int count = MergeTags(normalized);
         _host.SaveConfig();
         ReloadFromConfig();
         MarkConfigChangedIfRunning();
@@ -412,6 +523,38 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
         _host.Logger.Info("点表导出", StatusNotice);
     }
 
+    private List<TagConfig> NormalizeIncomingTagsForPlc(IEnumerable<TagConfig> incomingTags, string plcName)
+    {
+        // Prevent silently overwriting a tag belonging to a DIFFERENT PLC when two PLCs share identical DB/variable names
+        var otherPlcNames = _host.Config.Tags
+            .Where(existing => !existing.PlcName.Equals(plcName, StringComparison.OrdinalIgnoreCase))
+            .Select(existing => existing.TagName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var safePrefix = S7PlusBrowserService.MakeSafeTagName(plcName);
+        var batchUsed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var normalized = new List<TagConfig>();
+
+        foreach (var incoming in incomingTags)
+        {
+            var candidate = incoming.TagName;
+            if (otherPlcNames.Contains(candidate) || !batchUsed.Add(candidate))
+            {
+                var basePrefixed = $"{safePrefix}_{incoming.TagName}";
+                candidate = basePrefixed;
+                int suffix = 2;
+                while (otherPlcNames.Contains(candidate) || !batchUsed.Add(candidate))
+                {
+                    candidate = $"{basePrefixed}_{suffix++}";
+                }
+                incoming.TagName = candidate;
+            }
+            normalized.Add(incoming);
+        }
+
+        return normalized;
+    }
+
     private int MergeTags(IEnumerable<TagConfig> incoming)
     {
         int count = 0;
@@ -427,22 +570,7 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
 
     public int ImportBrowsedTags(IEnumerable<TagConfig> browsedTags, string plcName)
     {
-        // Prevent silently overwriting a tag belonging to a DIFFERENT PLC when two PLCs share identical DB/variable names
-        var normalized = new List<TagConfig>();
-        foreach (var incoming in browsedTags)
-        {
-            var conflictOtherPlc = _host.Config.Tags.Any(existing =>
-                existing.TagName.Equals(incoming.TagName, StringComparison.OrdinalIgnoreCase) &&
-                !existing.PlcName.Equals(plcName, StringComparison.OrdinalIgnoreCase));
-
-            if (conflictOtherPlc)
-            {
-                var safePrefix = S7PlusBrowserService.MakeSafeTagName(plcName);
-                incoming.TagName = $"{safePrefix}_{incoming.TagName}";
-            }
-            normalized.Add(incoming);
-        }
-
+        var normalized = NormalizeIncomingTagsForPlc(browsedTags, plcName);
         int count = MergeTags(normalized);
         _host.SaveConfig();
         ReloadFromConfig();
@@ -453,6 +581,8 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
     }
 
     public IReadOnlyList<PlcConfig> GetPlcConfigs() => _host.Config.Plcs;
+
+    public IReadOnlyList<string> GetTagNames() => _host.Config.Tags.Select(t => t.TagName).ToList();
 
     public IReadOnlyList<string> GetPlcNames()
     {

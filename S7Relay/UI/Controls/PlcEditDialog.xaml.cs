@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Controls;
 using S7Relay.Core.Models;
@@ -21,7 +22,7 @@ public partial class PlcEditDialog
 
         _isNew = existing is null;
         OriginalPlcName = existing?.Name;
-        _editing = existing ?? new PlcConfig();
+        _editing = existing?.Clone() ?? new PlcConfig();
         _otherPlcNames = new HashSet<string>(
             (existingPlcNames ?? Array.Empty<string>())
                 .Where(n => !string.IsNullOrWhiteSpace(n) &&
@@ -166,7 +167,7 @@ public partial class PlcEditDialog
             ShowError($"已存在名为“{name}”的 PLC 设备，请使用唯一名称。");
             return;
         }
-        if (model != PlcModel.Simulator && !IPAddress.TryParse(ip, out _))
+        if (model != PlcModel.Simulator && !IsValidIPv4(ip))
         {
             ShowError("请输入合法的 IPv4 地址（例如 192.168.0.1）。");
             return;
@@ -210,6 +211,14 @@ public partial class PlcEditDialog
 
         DialogResult = true;
         Close();
+    }
+
+    private static bool IsValidIPv4(string ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip)) return false;
+        var parts = ip.Split('.');
+        if (parts.Length != 4) return false;
+        return IPAddress.TryParse(ip, out var addr) && addr.AddressFamily == AddressFamily.InterNetwork;
     }
 
     private void ShowError(string msg)

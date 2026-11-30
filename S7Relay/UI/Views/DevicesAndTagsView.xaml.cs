@@ -42,6 +42,40 @@ public partial class DevicesAndTagsView : System.Windows.Controls.UserControl
         Vm.TogglePlcEnabled(card);
     }
 
+    private void DeletePlc_Click(object sender, RoutedEventArgs e)
+    {
+        if (Vm is null || sender is not FrameworkElement { Tag: PlcCardItem card }) return;
+        int tagCount = Vm.CountTagsForPlc(card.Name);
+        if (tagCount == 0)
+        {
+            var confirm = System.Windows.MessageBox.Show(
+                $"确定要删除设备「{card.Name}」吗？",
+                "确认删除设备",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm == MessageBoxResult.Yes)
+            {
+                Vm.DeletePlcWithOptions(card, removeAssociatedTags: false);
+            }
+            return;
+        }
+
+        var choice = System.Windows.MessageBox.Show(
+            $"确定要删除设备「{card.Name}」吗？\n\n该设备下共有 {tagCount} 个关联点位：\n• 点击「是」：删除设备并同时删除这 {tagCount} 个关联点位\n• 点击「否」：仅删除设备（保留点位）\n• 点击「取消」：放弃操作",
+            "确认删除设备",
+            MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Warning);
+
+        if (choice == MessageBoxResult.Yes)
+        {
+            Vm.DeletePlcWithOptions(card, removeAssociatedTags: true);
+        }
+        else if (choice == MessageBoxResult.No)
+        {
+            Vm.DeletePlcWithOptions(card, removeAssociatedTags: false);
+        }
+    }
+
     private void BrowsePlcSymbols_Click(object sender, RoutedEventArgs e)
     {
         if (Vm is null) return;
@@ -56,7 +90,7 @@ public partial class DevicesAndTagsView : System.Windows.Controls.UserControl
     private void AddTag_Click(object sender, RoutedEventArgs e)
     {
         if (Vm is null) return;
-        var dlg = new TagEditDialog(Vm.GetPlcNames(), null, Vm.GetPlcConfigs()) { Owner = Window.GetWindow(this) };
+        var dlg = new TagEditDialog(Vm.GetPlcNames(), null, Vm.GetPlcConfigs(), Vm.GetTagNames()) { Owner = Window.GetWindow(this) };
         if (dlg.ShowDialog() == true)
         {
             Vm.AddOrUpdateTag(dlg.Result);
@@ -66,7 +100,7 @@ public partial class DevicesAndTagsView : System.Windows.Controls.UserControl
     private void EditTag_Click(object sender, RoutedEventArgs e)
     {
         if (Vm is null || sender is not FrameworkElement { Tag: TagConfig tag }) return;
-        var dlg = new TagEditDialog(Vm.GetPlcNames(), tag, Vm.GetPlcConfigs()) { Owner = Window.GetWindow(this) };
+        var dlg = new TagEditDialog(Vm.GetPlcNames(), tag, Vm.GetPlcConfigs(), Vm.GetTagNames()) { Owner = Window.GetWindow(this) };
         if (dlg.ShowDialog() == true)
         {
             Vm.AddOrUpdateTag(dlg.Result, dlg.OriginalTagName);
@@ -194,15 +228,19 @@ public partial class DevicesAndTagsView : System.Windows.Controls.UserControl
     {
         if (Vm is null || Vm.Tags.Count == 0) return;
 
+        string prompt = Vm.IsFilteredToSinglePlc
+            ? $"确定要清空设备「{Vm.SelectedPlcFilter}」下的 {Vm.Tags.Count} 个采集点位吗？此操作不可撤销（建议先通过「下载模板」备份当前点表）。"
+            : $"确定要清空全部 {Vm.Tags.Count} 个采集点位吗？此操作不可撤销（建议先通过「下载模板」备份当前点表）。";
+
         var confirm = System.Windows.MessageBox.Show(
-            "确定要清空全部采集点位吗？此操作不可撤销（建议先通过「下载模板」备份当前点表）。",
+            prompt,
             "确认清空点表",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);
 
         if (confirm == MessageBoxResult.Yes)
         {
-            Vm.ClearAllTags();
+            Vm.ClearVisibleTags();
         }
     }
 
@@ -230,7 +268,16 @@ public partial class DevicesAndTagsView : System.Windows.Controls.UserControl
         {
             try
             {
-                Vm.ImportExcelFile(file);
+                var (count, warnings) = Vm.ImportExcelFile(file);
+                if (warnings.Count > 0)
+                {
+                    var preview = string.Join("\n", warnings.Take(8));
+                    System.Windows.MessageBox.Show(
+                        $"成功导入 {count} 个点位。\n\n部分行存在警告：\n{preview}",
+                        "导入完成",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                }
             }
             catch (Exception ex)
             {

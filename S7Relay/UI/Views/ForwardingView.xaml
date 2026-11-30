@@ -49,7 +49,7 @@
 
                     <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
                         <TextBlock Text="监听端口：" VerticalAlignment="Center" Margin="0,0,8,4" />
-                        <ui:TextBox Width="110" Text="{Binding ModbusPort, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,12,4" />
+                        <ui:TextBox Width="110" Text="{Binding ModbusPortText, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,12,4" />
                         <TextBlock Text="（默认 502，将配置了 Modbus 地址的点位映射到 4xxxx 保持寄存器）"
                                    FontSize="12" Opacity="0.6" VerticalAlignment="Center" Margin="0,0,0,4" />
                     </WrapPanel>
@@ -62,7 +62,7 @@
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,0,20,6">
                                 <TextBlock Text="寄存器刷新周期 (ms)：" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <ui:TextBox Width="90" Text="{Binding ModbusRefreshMs, UpdateSourceTrigger=PropertyChanged}" />
+                                <ui:TextBox Width="90" Text="{Binding ModbusRefreshMsText, UpdateSourceTrigger=PropertyChanged}" />
                             </StackPanel>
                             <CheckBox Content="PLC 断线时自动清零寄存器" IsChecked="{Binding ModbusClearOnDisconnect}" VerticalAlignment="Center" Margin="0,0,0,6" />
                         </WrapPanel>
@@ -98,7 +98,7 @@
                     <WrapPanel Orientation="Horizontal">
                         <StackPanel Orientation="Horizontal" Margin="0,0,16,4">
                             <TextBlock Text="监听端口：" VerticalAlignment="Center" Margin="0,0,8,0" />
-                            <ui:TextBox Width="110" Text="{Binding HttpPort, UpdateSourceTrigger=PropertyChanged}" />
+                            <ui:TextBox Width="110" Text="{Binding HttpPortText, UpdateSourceTrigger=PropertyChanged}" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                             <TextBlock Text="接口地址：" VerticalAlignment="Center" Opacity="0.7" Margin="0,0,4,0" />
@@ -155,7 +155,7 @@
                         <ui:TextBox Grid.Row="1" Grid.Column="0" Text="{Binding MysqlHost, UpdateSourceTrigger=PropertyChanged}" />
 
                         <TextBlock Grid.Row="0" Grid.Column="2" Text="端口" FontSize="12" Margin="0,0,0,4" />
-                        <ui:TextBox Grid.Row="1" Grid.Column="2" Text="{Binding MysqlPort, UpdateSourceTrigger=PropertyChanged}" />
+                        <ui:TextBox Grid.Row="1" Grid.Column="2" Text="{Binding MysqlPortText, UpdateSourceTrigger=PropertyChanged}" />
 
                         <TextBlock Grid.Row="0" Grid.Column="4" Text="数据库名" FontSize="12" Margin="0,0,0,4" />
                         <ui:TextBox Grid.Row="1" Grid.Column="4" Text="{Binding MysqlDatabase, UpdateSourceTrigger=PropertyChanged}" />
@@ -181,7 +181,7 @@
                             <TextBlock Text="实时表名：" VerticalAlignment="Center" Margin="0,0,8,0" />
                             <ui:TextBox Width="180" Text="{Binding MysqlTableName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,20,0" />
                             <TextBlock Text="同步周期 (毫秒)：" VerticalAlignment="Center" Margin="0,0,8,0" />
-                            <ui:TextBox Width="100" Text="{Binding MysqlSyncIntervalMs, UpdateSourceTrigger=PropertyChanged}" />
+                            <ui:TextBox Width="100" Text="{Binding MysqlSyncIntervalMsText, UpdateSourceTrigger=PropertyChanged}" />
                         </StackPanel>
                     </Expander>
                 </StackPanel>
@@ -214,7 +214,7 @@
                     <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
                         <StackPanel Orientation="Horizontal" Margin="0,0,16,4">
                             <TextBlock Text="监听端口：" VerticalAlignment="Center" Margin="0,0,8,0" />
-                            <ui:TextBox Width="110" Text="{Binding OpcUaPort, UpdateSourceTrigger=PropertyChanged}" />
+                            <ui:TextBox Width="110" Text="{Binding OpcUaPortText, UpdateSourceTrigger=PropertyChanged}" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                             <TextBlock Text="端点地址：" VerticalAlignment="Center" Opacity="0.7" Margin="0,0,4,0" />
@@ -234,7 +234,7 @@
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,0,18,6">
                                 <TextBlock Text="节点刷新周期 (ms)：" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <ui:TextBox Width="90" Text="{Binding OpcUaRefreshMs, UpdateSourceTrigger=PropertyChanged}" />
+                                <ui:TextBox Width="90" Text="{Binding OpcUaRefreshMsText, UpdateSourceTrigger=PropertyChanged}" />
                             </StackPanel>
                             <CheckBox Content="允许匿名连接" IsChecked="{Binding OpcUaAllowAnonymous}" VerticalAlignment="Center" Margin="0,0,0,6" />
                         </WrapPanel>

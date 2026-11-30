@@ -9,13 +9,14 @@ namespace S7Relay.UI.ViewModels;
 public sealed partial class ForwardingViewModel : ObservableObject
 {
     private readonly GatewayHost _host;
+    private readonly Dictionary<IForwarder, SemaphoreSlim> _toggleLocks = new();
     private bool _suppressToggleCallback;
 
     // Modbus TCP
     [ObservableProperty] private bool _modbusEnabled;
-    [ObservableProperty] private int _modbusPort;
+    [ObservableProperty] private string _modbusPortText = "502";
     [ObservableProperty] private ModbusByteOrder _modbusByteOrder;
-    [ObservableProperty] private int _modbusRefreshMs;
+    [ObservableProperty] private string _modbusRefreshMsText = "200";
     [ObservableProperty] private bool _modbusClearOnDisconnect;
     [ObservableProperty] private ForwarderStatus _modbusStatus;
     [ObservableProperty] private string _modbusStatusText = "已停止";
@@ -23,21 +24,21 @@ public sealed partial class ForwardingViewModel : ObservableObject
 
     // HTTP API
     [ObservableProperty] private bool _httpEnabled;
-    [ObservableProperty] private int _httpPort;
+    [ObservableProperty] private string _httpPortText = "8080";
     [ObservableProperty] private ForwarderStatus _httpStatus;
     [ObservableProperty] private string _httpStatusText = "已停止";
     [ObservableProperty] private string _httpMessage = "已停止";
-    public string HttpEndpointPreview => $"http://localhost:{HttpPort}/api/tags";
+    public string HttpEndpointPreview => $"http://localhost:{ParseClampedInt(HttpPortText, _host.Config.HttpApi.Port, 1, 65535)}/api/tags";
 
     // MySQL
     [ObservableProperty] private bool _mysqlEnabled;
     [ObservableProperty] private string _mysqlHost = "127.0.0.1";
-    [ObservableProperty] private int _mysqlPort = 3306;
+    [ObservableProperty] private string _mysqlPortText = "3306";
     [ObservableProperty] private string _mysqlDatabase = "s7relay";
     [ObservableProperty] private string _mysqlUsername = "root";
     [ObservableProperty] private string _mysqlPassword = string.Empty;
     [ObservableProperty] private string _mysqlTableName = "plc_realtime_data";
-    [ObservableProperty] private int _mysqlSyncIntervalMs = 1000;
+    [ObservableProperty] private string _mysqlSyncIntervalMsText = "1000";
     [ObservableProperty] private ForwarderStatus _mysqlStatus;
     [ObservableProperty] private string _mysqlStatusText = "已停止";
     [ObservableProperty] private string _mysqlMessage = "已停止";
@@ -45,14 +46,14 @@ public sealed partial class ForwardingViewModel : ObservableObject
 
     // OPC UA Server
     [ObservableProperty] private bool _opcUaEnabled;
-    [ObservableProperty] private int _opcUaPort = 4841;
+    [ObservableProperty] private string _opcUaPortText = "4841";
     [ObservableProperty] private string _opcUaEndpointPath = "S7Relay";
     [ObservableProperty] private bool _opcUaAllowAnonymous = true;
-    [ObservableProperty] private int _opcUaRefreshMs = 500;
+    [ObservableProperty] private string _opcUaRefreshMsText = "500";
     [ObservableProperty] private ForwarderStatus _opcUaStatus;
     [ObservableProperty] private string _opcUaStatusText = "已停止";
     [ObservableProperty] private string _opcUaMessage = "已停止";
-    public string OpcUaEndpointPreview => $"opc.tcp://{Opc.Ua.Utils.GetHostName()}:{OpcUaPort}/{(string.IsNullOrWhiteSpace(OpcUaEndpointPath) ? "S7Relay" : OpcUaEndpointPath.Trim().Trim('/'))}";
+    public string OpcUaEndpointPreview => $"opc.tcp://{Opc.Ua.Utils.GetHostName()}:{ParseClampedInt(OpcUaPortText, _host.Config.OpcUa.Port, 1, 65535)}/{(string.IsNullOrWhiteSpace(OpcUaEndpointPath) ? "S7Relay" : OpcUaEndpointPath.Trim().Trim('/'))}";
 
     [ObservableProperty] private string _feedbackMessage = string.Empty;
 
@@ -64,6 +65,9 @@ public sealed partial class ForwardingViewModel : ObservableObject
         LoadFromConfig();
     }
 
+    private static int ParseClampedInt(string? text, int fallback, int min, int max) =>
+        int.TryParse(text?.Trim(), out int parsed) ? Math.Clamp(parsed, min, max) : Math.Clamp(fallback, min, max);
+
     private void LoadFromConfig()
     {
         _suppressToggleCallback = true;
@@ -71,31 +75,31 @@ public sealed partial class ForwardingViewModel : ObservableObject
         {
             var m = _host.Config.ModbusTcp;
             ModbusEnabled = m.IsEnabled;
-            ModbusPort = m.Port;
+            ModbusPortText = m.Port.ToString();
             ModbusByteOrder = m.ByteOrder;
-            ModbusRefreshMs = m.RefreshIntervalMs;
+            ModbusRefreshMsText = m.RefreshIntervalMs.ToString();
             ModbusClearOnDisconnect = m.ClearRegistersOnDisconnect;
 
             var h = _host.Config.HttpApi;
             HttpEnabled = h.IsEnabled;
-            HttpPort = h.Port;
+            HttpPortText = h.Port.ToString();
 
             var db = _host.Config.MySql;
             MysqlEnabled = db.IsEnabled;
             MysqlHost = db.Host;
-            MysqlPort = db.Port;
+            MysqlPortText = db.Port.ToString();
             MysqlDatabase = db.Database;
             MysqlUsername = db.Username;
             MysqlPassword = db.Password;
             MysqlTableName = db.TableName;
-            MysqlSyncIntervalMs = db.SyncIntervalMs;
+            MysqlSyncIntervalMsText = db.SyncIntervalMs.ToString();
 
             var opc = _host.Config.OpcUa;
             OpcUaEnabled = opc.IsEnabled;
-            OpcUaPort = opc.Port;
+            OpcUaPortText = opc.Port.ToString();
             OpcUaEndpointPath = opc.EndpointPath;
             OpcUaAllowAnonymous = opc.AllowAnonymous;
-            OpcUaRefreshMs = opc.RefreshIntervalMs;
+            OpcUaRefreshMsText = opc.RefreshIntervalMs.ToString();
         }
         finally
         {
@@ -107,92 +111,145 @@ public sealed partial class ForwardingViewModel : ObservableObject
     {
         var m = _host.Config.ModbusTcp;
         m.IsEnabled = ModbusEnabled;
-        m.Port = Math.Clamp(ModbusPort, 1, 65535);
+        m.Port = ParseClampedInt(ModbusPortText, m.Port, 1, 65535);
         m.ByteOrder = ModbusByteOrder;
-        m.RefreshIntervalMs = Math.Clamp(ModbusRefreshMs, 50, 5000);
+        m.RefreshIntervalMs = ParseClampedInt(ModbusRefreshMsText, m.RefreshIntervalMs, 50, 5000);
         m.ClearRegistersOnDisconnect = ModbusClearOnDisconnect;
+        ModbusPortText = m.Port.ToString();
+        ModbusRefreshMsText = m.RefreshIntervalMs.ToString();
 
         var h = _host.Config.HttpApi;
         h.IsEnabled = HttpEnabled;
-        h.Port = Math.Clamp(HttpPort, 1, 65535);
+        h.Port = ParseClampedInt(HttpPortText, h.Port, 1, 65535);
+        HttpPortText = h.Port.ToString();
 
         var db = _host.Config.MySql;
         db.IsEnabled = MysqlEnabled;
-        db.Host = MysqlHost?.Trim() ?? "127.0.0.1";
-        db.Port = Math.Clamp(MysqlPort, 1, 65535);
-        db.Database = MysqlDatabase?.Trim() ?? "s7relay";
-        db.Username = MysqlUsername?.Trim() ?? "root";
+        db.Host = string.IsNullOrWhiteSpace(MysqlHost) ? "127.0.0.1" : MysqlHost.Trim();
+        db.Port = ParseClampedInt(MysqlPortText, db.Port, 1, 65535);
+        db.Database = string.IsNullOrWhiteSpace(MysqlDatabase) ? "s7relay" : MysqlDatabase.Trim();
+        db.Username = string.IsNullOrWhiteSpace(MysqlUsername) ? "root" : MysqlUsername.Trim();
         db.Password = MysqlPassword ?? string.Empty;
         db.TableName = MySqlForwarder.SanitizeTableName(MysqlTableName);
-        db.SyncIntervalMs = Math.Clamp(MysqlSyncIntervalMs, 200, 60000);
+        db.SyncIntervalMs = ParseClampedInt(MysqlSyncIntervalMsText, db.SyncIntervalMs, 200, 60000);
+        MysqlHost = db.Host;
+        MysqlPortText = db.Port.ToString();
+        MysqlDatabase = db.Database;
+        MysqlUsername = db.Username;
+        MysqlTableName = db.TableName;
+        MysqlSyncIntervalMsText = db.SyncIntervalMs.ToString();
 
         var opc = _host.Config.OpcUa;
         opc.IsEnabled = OpcUaEnabled;
-        opc.Port = Math.Clamp(OpcUaPort, 1, 65535);
+        opc.Port = ParseClampedInt(OpcUaPortText, opc.Port, 1, 65535);
         opc.EndpointPath = string.IsNullOrWhiteSpace(OpcUaEndpointPath) ? "S7Relay" : OpcUaEndpointPath.Trim().Trim('/');
         opc.AllowAnonymous = OpcUaAllowAnonymous;
-        opc.RefreshIntervalMs = Math.Clamp(OpcUaRefreshMs, 100, 10000);
+        opc.RefreshIntervalMs = ParseClampedInt(OpcUaRefreshMsText, opc.RefreshIntervalMs, 100, 10000);
+        OpcUaPortText = opc.Port.ToString();
+        OpcUaEndpointPath = opc.EndpointPath;
+        OpcUaRefreshMsText = opc.RefreshIntervalMs.ToString();
 
         _host.SaveConfig();
     }
 
-    partial void OnHttpPortChanged(int value) => OnPropertyChanged(nameof(HttpEndpointPreview));
-    partial void OnOpcUaPortChanged(int value) => OnPropertyChanged(nameof(OpcUaEndpointPreview));
+    partial void OnHttpPortTextChanged(string value) => OnPropertyChanged(nameof(HttpEndpointPreview));
+    partial void OnOpcUaPortTextChanged(string value) => OnPropertyChanged(nameof(OpcUaEndpointPreview));
     partial void OnOpcUaEndpointPathChanged(string value) => OnPropertyChanged(nameof(OpcUaEndpointPreview));
 
     partial void OnModbusEnabledChanged(bool value)
     {
         if (_suppressToggleCallback) return;
-        _ = ToggleForwarderAsync(_host.ModbusForwarder, value);
+        _ = ToggleForwarderAsync(_host.ModbusForwarder, () => ModbusEnabled);
     }
 
     partial void OnHttpEnabledChanged(bool value)
     {
         if (_suppressToggleCallback) return;
-        _ = ToggleForwarderAsync(_host.HttpForwarder, value);
+        _ = ToggleForwarderAsync(_host.HttpForwarder, () => HttpEnabled);
     }
 
     partial void OnMysqlEnabledChanged(bool value)
     {
         if (_suppressToggleCallback) return;
-        _ = ToggleForwarderAsync(_host.MySqlForwarder, value);
+        _ = ToggleForwarderAsync(_host.MySqlForwarder, () => MysqlEnabled);
     }
 
     partial void OnOpcUaEnabledChanged(bool value)
     {
         if (_suppressToggleCallback) return;
-        _ = ToggleForwarderAsync(_host.OpcUaForwarder, value);
+        _ = ToggleForwarderAsync(_host.OpcUaForwarder, () => OpcUaEnabled);
     }
 
-    private async Task ToggleForwarderAsync(IForwarder forwarder, bool enable)
+    private SemaphoreSlim GetToggleLock(IForwarder forwarder)
     {
-        SaveSettingsToConfig();
-        if (enable)
+        if (!_toggleLocks.TryGetValue(forwarder, out var sem))
         {
-            await forwarder.StartAsync();
+            sem = new SemaphoreSlim(1, 1);
+            _toggleLocks[forwarder] = sem;
         }
-        else
+        return sem;
+    }
+
+    private async Task ToggleForwarderAsync(IForwarder forwarder, Func<bool> getDesiredState)
+    {
+        var sem = GetToggleLock(forwarder);
+        await sem.WaitAsync();
+        try
         {
-            await forwarder.StopAsync();
+            SaveSettingsToConfig();
+            if (getDesiredState())
+            {
+                await forwarder.StartAsync();
+            }
+            else
+            {
+                await forwarder.StopAsync();
+            }
+            RefreshStatuses();
         }
-        RefreshStatuses();
+        catch (Exception ex)
+        {
+            FeedbackMessage = $"切换 {forwarder.Name} 状态失败：{ex.Message}";
+            _host.Logger.Error(forwarder.Name, FeedbackMessage, ex);
+        }
+        finally
+        {
+            sem.Release();
+        }
     }
 
     [RelayCommand]
     private async Task SaveAndApplyAsync()
     {
-        SaveSettingsToConfig();
-        // Restart enabled forwarders that are currently Running OR in Error state (e.g. after fixing a port conflict)
-        foreach (var f in _host.Forwarding.Forwarders)
+        try
         {
-            if (f.IsEnabled && f.Status is ForwarderStatus.Running or ForwarderStatus.Error)
+            SaveSettingsToConfig();
+            // Restart enabled forwarders that are currently Running OR in Error state (e.g. after fixing a port conflict)
+            foreach (var f in _host.Forwarding.Forwarders)
             {
-                await f.StopAsync();
-                await f.StartAsync();
+                var sem = GetToggleLock(f);
+                await sem.WaitAsync();
+                try
+                {
+                    if (f.IsEnabled && f.Status is ForwarderStatus.Running or ForwarderStatus.Error)
+                    {
+                        await f.StopAsync();
+                        await f.StartAsync();
+                    }
+                }
+                finally
+                {
+                    sem.Release();
+                }
             }
+            RefreshStatuses();
+            FeedbackMessage = "转发服务配置已保存并应用。";
         }
-        RefreshStatuses();
-        FeedbackMessage = "转发服务配置已保存并应用。";
+        catch (Exception ex)
+        {
+            FeedbackMessage = $"保存或应用转发配置失败：{ex.Message}";
+            _host.Logger.Error("转发服务", FeedbackMessage, ex);
+        }
     }
 
     [RelayCommand]
