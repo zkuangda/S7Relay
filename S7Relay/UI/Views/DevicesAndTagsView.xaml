@@ -10,6 +10,7 @@
         <conv:PlcStateToBrushConverter x:Key="PlcStateBrush" />
         <conv:BoolToVisibilityConverter x:Key="BoolToVis" />
         <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True" />
+        <conv:InvertBoolConverter x:Key="InvBool" />
     </UserControl.Resources>
 
     <Grid Margin="20,16,20,20">
@@ -92,11 +93,19 @@
                                     </Border>
                                 </DockPanel>
 
-                                <TextBlock FontFamily="Consolas" FontSize="13" Text="{Binding IpAddress}" Margin="0,0,0,2" />
+                                <TextBlock FontFamily="Consolas" FontSize="13" Text="{Binding IpAddress}" Margin="0,0,0,4" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                    <TextBlock Text="{Binding ModelText}" FontSize="12" Opacity="0.75" />
-                                    <TextBlock Text=" · " FontSize="12" Opacity="0.5" />
-                                    <TextBlock Text="{Binding RackSlotText}" FontSize="12" Opacity="0.65" />
+                                    <TextBlock Text="{Binding ModelText}" FontSize="12" Opacity="0.78" VerticalAlignment="Center" />
+                                    <Border CornerRadius="4"
+                                            Padding="6,1"
+                                            Margin="6,0,6,0"
+                                            Background="#220078D4"
+                                            BorderBrush="#550078D4"
+                                            BorderThickness="1"
+                                            VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding ProtocolBadge}" FontSize="10" Foreground="#3AA0FF" FontWeight="SemiBold" />
+                                    </Border>
+                                    <TextBlock Text="{Binding RackSlotText}" FontSize="11" Opacity="0.65" VerticalAlignment="Center" />
                                 </StackPanel>
 
                                 <TextBlock Text="{Binding StatusMessage}"
@@ -132,6 +141,7 @@
                                                    Padding="8,4"
                                                    FontSize="12"
                                                    Margin="0,0,4,0"
+                                                   IsEnabled="{Binding IsTesting, Converter={StaticResource InvBool}}"
                                                    Command="{Binding DataContext.TestPlcConnectionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                    CommandParameter="{Binding}" />
                                         <ui:Button Icon="{ui:SymbolIcon Edit24}"
@@ -169,7 +179,14 @@
                 </StackPanel>
 
                 <WrapPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <ui:Button Content="手动添加" Icon="{ui:SymbolIcon AddCircle24}" Appearance="Primary" Padding="10,6" Margin="0,0,6,4" Click="AddTag_Click" />
+                    <ui:Button Content="在线浏览 PLC"
+                               Icon="{ui:SymbolIcon Search24}"
+                               Appearance="Primary"
+                               Padding="10,6"
+                               Margin="0,0,6,4"
+                               ToolTip="免 PUT/GET 直连 S7-1200/1500 在线扫描优化块与非优化块变量并勾选导入"
+                               Click="BrowsePlcSymbols_Click" />
+                    <ui:Button Content="手动添加" Icon="{ui:SymbolIcon AddCircle24}" Padding="10,6" Margin="0,0,6,4" Click="AddTag_Click" />
                     <ui:Button Content="导入 .db" Icon="{ui:SymbolIcon ArrowUpload24}" Padding="10,6" Margin="0,0,6,4" Click="ImportDb_Click" />
                     <ui:Button Content="导入 Excel" Icon="{ui:SymbolIcon TableSimple24}" Padding="10,6" Margin="0,0,6,4" Click="ImportExcel_Click" />
                     <ui:Button Content="下载模板" Icon="{ui:SymbolIcon ArrowDownload24}" Padding="10,6" Margin="0,0,6,4" Click="ExportTemplate_Click" />
@@ -221,7 +238,7 @@
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="变量名" Binding="{Binding TagName}" Width="1.5*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
                         <DataGridTextColumn Header="所属 PLC" Binding="{Binding PlcName}" Width="0.9*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
-                        <DataGridTextColumn Header="S7 地址" Binding="{Binding S7Address}" Width="1.2*" ElementStyle="{StaticResource CenteredDataGridMonoTextStyle}" />
+                        <DataGridTextColumn Header="S7 地址 / 符号路径" Binding="{Binding S7Address}" Width="1.45*" ElementStyle="{StaticResource CenteredDataGridMonoTextStyle}" />
                         <DataGridTextColumn Header="类型" Binding="{Binding DataType}" Width="0.65*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
                         <DataGridTextColumn Header="缩放" Binding="{Binding Scale}" Width="0.5*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
                         <DataGridTextColumn Header="Modbus 映射" Binding="{Binding ModbusAddress}" Width="0.85*" ElementStyle="{StaticResource CenteredDataGridMonoTextStyle}" />

@@ -9,20 +9,38 @@ public partial class PlcEditDialog
 {
     private readonly PlcConfig _editing;
     private readonly bool _isNew;
+    private readonly HashSet<string> _otherPlcNames;
     private bool _initializing = true;
 
     public PlcConfig Result => _editing;
+    public string? OriginalPlcName { get; }
 
-    public PlcEditDialog(PlcConfig? existing = null)
+    public PlcEditDialog(PlcConfig? existing = null, IEnumerable<string>? existingPlcNames = null)
     {
         InitializeComponent();
 
         _isNew = existing is null;
+        OriginalPlcName = existing?.Name;
         _editing = existing ?? new PlcConfig();
+        _otherPlcNames = new HashSet<string>(
+            (existingPlcNames ?? Array.Empty<string>())
+                .Where(n => !string.IsNullOrWhiteSpace(n) &&
+                            (OriginalPlcName is null || !n.Equals(OriginalPlcName, StringComparison.OrdinalIgnoreCase))),
+            StringComparer.OrdinalIgnoreCase);
 
         foreach (PlcModel model in Enum.GetValues(typeof(PlcModel)))
         {
             ModelCombo.Items.Add(new ComboBoxItem { Content = model.ToDisplayName(), Tag = model });
+        }
+
+        foreach (PlcProtocolMode proto in Enum.GetValues(typeof(PlcProtocolMode)))
+        {
+            ProtocolCombo.Items.Add(new ComboBoxItem { Content = proto.ToDisplayName(), Tag = proto });
+        }
+
+        foreach (S7PlusSecurityPolicy policy in Enum.GetValues(typeof(S7PlusSecurityPolicy)))
+        {
+            SecurityPolicyCombo.Items.Add(new ComboBoxItem { Content = policy.ToDisplayName(), Tag = policy });
         }
 
         NameBox.Text = _editing.Name;
@@ -31,62 +49,121 @@ public partial class PlcEditDialog
         SlotBox.Text = _editing.Slot.ToString();
         PollIntervalBox.Text = _editing.PollIntervalMs.ToString();
         TimeoutBox.Text = _editing.ReadTimeoutMs.ToString();
+        PlcUsernameBox.Text = _editing.PlcUsername;
+        PlcPasswordBox.Password = _editing.PlcPassword;
 
-        for (int i = 0; i < ModelCombo.Items.Count; i++)
-        {
-            if (ModelCombo.Items[i] is ComboBoxItem item && item.Tag is PlcModel m && m == _editing.Model)
-            {
-                ModelCombo.SelectedIndex = i;
-                break;
-            }
-        }
+        SelectComboByTag(ModelCombo, _editing.Model);
+        SelectComboByTag(ProtocolCombo, _editing.EffectiveProtocol);
+        SelectComboByTag(SecurityPolicyCombo, _editing.SecurityPolicy);
 
-        UpdateHint();
+        UpdateUiState();
         _initializing = false;
     }
 
-    private PlcModel GetSelectedModel()
+    private static void SelectComboByTag<TEnum>(System.Windows.Controls.ComboBox combo, TEnum value) where TEnum : struct
     {
-        if (ModelCombo.SelectedItem is ComboBoxItem { Tag: PlcModel m })
-            return m;
-        return PlcModel.S71200;
+        for (int i = 0; i < combo.Items.Count; i++)
+        {
+            if (combo.Items[i] is ComboBoxItem item && item.Tag is TEnum v && EqualityComparer<TEnum>.Default.Equals(v, value))
+            {
+                combo.SelectedIndex = i;
+                return;
+            }
+        }
+        if (combo.Items.Count > 0) combo.SelectedIndex = 0;
     }
+
+    private PlcModel GetSelectedModel() =>
+        ModelCombo.SelectedItem is ComboBoxItem { Tag: PlcModel m } ? m : PlcModel.S71200;
+
+    private PlcProtocolMode GetSelectedProtocol() =>
+        ProtocolCombo.SelectedItem is ComboBoxItem { Tag: PlcProtocolMode p } ? p : PlcProtocolMode.Auto;
+
+    private S7PlusSecurityPolicy GetSelectedSecurityPolicy() =>
+        SecurityPolicyCombo.SelectedItem is ComboBoxItem { Tag: S7PlusSecurityPolicy s } ? s : S7PlusSecurityPolicy.Auto;
 
     private void ModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         var model = GetSelectedModel();
-        UpdateHint();
-        if (!_initializing && _isNew)
+        if (!_initializing)
         {
-            var (rack, slot) = model.GetDefaultRackSlot();
-            RackBox.Text = rack.ToString();
-            SlotBox.Text = slot.ToString();
+            if (_isNew)
+            {
+                var (rack, slot) = model.GetDefaultRackSlot();
+                RackBox.Text = rack.ToString();
+                SlotBox.Text = slot.ToString();
+            }
+
+            if (model.SupportsS7CommPlus())
+            {
+                if (_isNew) SelectComboByTag(ProtocolCombo, PlcProtocolMode.Auto);
+            }
+            else if (model != PlcModel.Simulator)
+            {
+                SelectComboByTag(ProtocolCombo, PlcProtocolMode.S7Classic);
+            }
+        }
+
+        UpdateUiState();
+    }
+
+    private void ProtocolCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_initializing)
+        {
+            UpdateUiState();
         }
     }
 
-    private void UpdateHint()
+    private void UpdateUiState()
     {
         var model = GetSelectedModel();
-        HintText.Text = model.GetSetupHint();
         bool isSim = model == PlcModel.Simulator;
+        bool supportsPlus = model.SupportsS7CommPlus();
+
+        if (!supportsPlus && !isSim && GetSelectedProtocol() != PlcProtocolMode.S7Classic)
+        {
+            SelectComboByTag(ProtocolCombo, PlcProtocolMode.S7Classic);
+        }
+
+        var protocol = model.NormalizeProtocol(GetSelectedProtocol());
+        bool usesPlus = supportsPlus && protocol is PlcProtocolMode.Auto or PlcProtocolMode.S7CommPlus;
+        bool needsRackSlot = !isSim && protocol != PlcProtocolMode.S7CommPlus;
+
+        ProtocolPanel.Visibility = isSim ? Visibility.Collapsed : Visibility.Visible;
+        ProtocolCombo.IsEnabled = supportsPlus;
+        PasswordPanel.Visibility = usesPlus ? Visibility.Visible : Visibility.Collapsed;
+        S7PlusAdvancedPanel.Visibility = usesPlus ? Visibility.Visible : Visibility.Collapsed;
+
         IpBox.IsEnabled = !isSim;
-        RackBox.IsEnabled = !isSim;
-        SlotBox.IsEnabled = !isSim;
+        RackBox.IsEnabled = needsRackSlot;
+        SlotBox.IsEnabled = needsRackSlot;
+        RackBox.ToolTip = needsRackSlot ? null : "S7CommPlus 协议通过符号会话连接，无需设置机架号";
+        SlotBox.ToolTip = needsRackSlot ? null : "S7CommPlus 协议通过符号会话连接，无需设置槽号";
+
         if (isSim && string.IsNullOrWhiteSpace(IpBox.Text))
         {
             IpBox.Text = "127.0.0.1";
         }
+
+        HintText.Text = model.GetSetupHint(protocol);
     }
 
     private void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         var name = NameBox.Text.Trim();
         var ip = IpBox.Text.Trim();
-
         var model = GetSelectedModel();
+        var protocol = model.NormalizeProtocol(GetSelectedProtocol());
+
         if (string.IsNullOrWhiteSpace(name))
         {
             ShowError("请输入设备名称。");
+            return;
+        }
+        if (_otherPlcNames.Contains(name))
+        {
+            ShowError($"已存在名为“{name}”的 PLC 设备，请使用唯一名称。");
             return;
         }
         if (model != PlcModel.Simulator && !IPAddress.TryParse(ip, out _))
@@ -121,7 +198,11 @@ public partial class PlcEditDialog
 
         _editing.Name = name;
         _editing.IpAddress = ip;
-        _editing.Model = GetSelectedModel();
+        _editing.Model = model;
+        _editing.Protocol = protocol;
+        _editing.SecurityPolicy = GetSelectedSecurityPolicy();
+        _editing.PlcUsername = PlcUsernameBox.Text.Trim();
+        _editing.PlcPassword = PlcPasswordBox.Password ?? string.Empty;
         _editing.Rack = rack;
         _editing.Slot = slot;
         _editing.PollIntervalMs = pollMs;

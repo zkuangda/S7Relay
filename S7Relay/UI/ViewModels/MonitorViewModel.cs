@@ -8,10 +8,10 @@ namespace S7Relay.UI.ViewModels;
 public sealed partial class MonitorTagRow : ObservableObject
 {
     public string TagName { get; init; } = string.Empty;
-    public string PlcName { get; init; } = string.Empty;
-    public string S7Address { get; init; } = string.Empty;
-    public string DataTypeText { get; init; } = string.Empty;
 
+    [ObservableProperty] private string _plcName = string.Empty;
+    [ObservableProperty] private string _s7Address = string.Empty;
+    [ObservableProperty] private string _dataTypeText = string.Empty;
     [ObservableProperty] private string _displayValue = "--";
     [ObservableProperty] private TagQuality _quality = TagQuality.NotStarted;
     [ObservableProperty] private string _qualityText = "未启动";
@@ -70,6 +70,9 @@ public sealed partial class MonitorViewModel : ObservableObject
             {
                 var item = filtered[i];
                 var row = Rows[i];
+                row.PlcName = item.PlcName;
+                row.S7Address = item.S7Address;
+                row.DataTypeText = item.DataType.ToString();
                 row.DisplayValue = item.FormattedValue;
                 row.Quality = item.Quality;
                 row.QualityText = item.Quality.ToChineseText();

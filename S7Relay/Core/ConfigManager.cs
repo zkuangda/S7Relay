@@ -41,6 +41,11 @@ public sealed class ConfigManager
                 var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
                 if (config is null) return CreateDefaultConfig();
                 config.MySql.Password = Services.SecretProtector.Unprotect(config.MySql.Password);
+                foreach (var plc in config.Plcs)
+                {
+                    plc.PlcPassword = Services.SecretProtector.Unprotect(plc.PlcPassword);
+                    plc.Protocol = plc.Model.NormalizeProtocol(plc.Protocol);
+                }
                 return config;
             }
             catch
@@ -70,10 +75,16 @@ public sealed class ConfigManager
                 Directory.CreateDirectory(dir);
             }
 
-            var plainPwd = config.MySql.Password;
+            var plainMySqlPwd = config.MySql.Password;
+            var plainPlcPwds = config.Plcs.Select(p => p.PlcPassword).ToList();
             try
             {
-                config.MySql.Password = Services.SecretProtector.Protect(plainPwd);
+                config.MySql.Password = Services.SecretProtector.Protect(plainMySqlPwd);
+                for (int i = 0; i < config.Plcs.Count; i++)
+                {
+                    config.Plcs[i].PlcPassword = Services.SecretProtector.Protect(plainPlcPwds[i]);
+                }
+
                 var json = JsonSerializer.Serialize(config, JsonOptions);
                 var tempPath = ConfigPath + ".tmp";
                 File.WriteAllText(tempPath, json);
@@ -81,7 +92,11 @@ public sealed class ConfigManager
             }
             finally
             {
-                config.MySql.Password = plainPwd;
+                config.MySql.Password = plainMySqlPwd;
+                for (int i = 0; i < config.Plcs.Count && i < plainPlcPwds.Count; i++)
+                {
+                    config.Plcs[i].PlcPassword = plainPlcPwds[i];
+                }
             }
         }
     }

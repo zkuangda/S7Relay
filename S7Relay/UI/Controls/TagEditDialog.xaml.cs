@@ -6,13 +6,17 @@ namespace S7Relay.UI.Controls;
 
 public partial class TagEditDialog
 {
+    private readonly IReadOnlyList<PlcConfig> _plcs;
+    private bool _syncingType;
+
     public TagConfig Result { get; private set; }
     public string? OriginalTagName { get; }
 
-    public TagEditDialog(IReadOnlyList<string> plcNames, TagConfig? existing = null)
+    public TagEditDialog(IReadOnlyList<string> plcNames, TagConfig? existing = null, IReadOnlyList<PlcConfig>? plcs = null)
     {
         InitializeComponent();
 
+        _plcs = plcs ?? Array.Empty<PlcConfig>();
         OriginalTagName = existing?.TagName;
         Result = existing is null
             ? new TagConfig { PlcName = plcNames.FirstOrDefault() ?? "PLC_1" }
@@ -20,6 +24,8 @@ public partial class TagEditDialog
             {
                 TagName = existing.TagName,
                 PlcName = existing.PlcName,
+                AddressingMode = existing.AddressingMode,
+                SymbolPath = existing.SymbolPath,
                 Area = existing.Area,
                 DbNumber = existing.DbNumber,
                 ByteOffset = existing.ByteOffset,
@@ -35,6 +41,18 @@ public partial class TagEditDialog
         PlcCombo.SelectedItem = plcNames.FirstOrDefault(n => n.Equals(Result.PlcName, StringComparison.OrdinalIgnoreCase))
             ?? plcNames.FirstOrDefault();
 
+        AddressingModeCombo.Items.Add(new ComboBoxItem
+        {
+            Content = "传统偏移地址（DB1.DBD0 / MW10，兼容传统 S7 与 S7CommPlus 非优化块）",
+            Tag = TagAddressingMode.ClassicOffset
+        });
+        AddressingModeCombo.Items.Add(new ComboBoxItem
+        {
+            Content = "符号路径寻址（S7CommPlus 专用，支持优化 DB 块免偏移直采）",
+            Tag = TagAddressingMode.Symbolic
+        });
+        AddressingModeCombo.SelectedIndex = Result.IsSymbolic ? 1 : 0;
+
         foreach (PlcMemoryArea area in Enum.GetValues(typeof(PlcMemoryArea)))
         {
             AreaCombo.Items.Add(area);
@@ -44,28 +62,101 @@ public partial class TagEditDialog
         foreach (TagDataType dt in Enum.GetValues(typeof(TagDataType)))
         {
             TypeCombo.Items.Add(dt);
+            SymbolicTypeCombo.Items.Add(dt);
         }
+        _syncingType = true;
         TypeCombo.SelectedItem = Result.DataType;
+        SymbolicTypeCombo.SelectedItem = Result.DataType;
+        _syncingType = false;
 
         TagNameBox.Text = Result.TagName;
         DbBox.Text = Result.DbNumber.ToString();
-        OffsetBox.Text = Result.OffsetText;
+        OffsetBox.Text = Result.IsSymbolic ? "0" : Result.OffsetText;
+        SymbolPathBox.Text = Result.SymbolPath;
         ScaleBox.Text = Result.Scale.ToString("0.####");
         ModbusBox.Text = Result.ModbusAddress?.ToString() ?? string.Empty;
         StringLenBox.Text = Result.StringLength.ToString();
         DescBox.Text = Result.Description;
 
+        UpdateAddressingModeUi();
         UpdateAreaControlState();
         UpdateAddressPreview();
     }
 
+    private TagAddressingMode GetAddressingMode() =>
+        AddressingModeCombo.SelectedItem is ComboBoxItem { Tag: TagAddressingMode m } ? m : TagAddressingMode.ClassicOffset;
+
     private void AddressInput_Changed(object sender, TextChangedEventArgs e) => UpdateAddressPreview();
-    private void TypeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateAddressPreview();
+
+    private void PlcCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateProtocolWarning();
+
+    private void AddressingModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateAddressingModeUi();
+        UpdateAddressPreview();
+    }
+
+    private void TypeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_syncingType && TypeCombo.SelectedItem is TagDataType dt && SymbolicTypeCombo is not null)
+        {
+            _syncingType = true;
+            SymbolicTypeCombo.SelectedItem = dt;
+            _syncingType = false;
+        }
+        UpdateAddressPreview();
+    }
+
+    private void SymbolicTypeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_syncingType && SymbolicTypeCombo.SelectedItem is TagDataType dt && TypeCombo is not null)
+        {
+            _syncingType = true;
+            TypeCombo.SelectedItem = dt;
+            _syncingType = false;
+        }
+        UpdateAddressPreview();
+    }
 
     private void AreaCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         UpdateAreaControlState();
         UpdateAddressPreview();
+    }
+
+    private void UpdateAddressingModeUi()
+    {
+        if (ClassicAddressGrid is null || SymbolicAddressGrid is null) return;
+        bool isSymbolic = GetAddressingMode() == TagAddressingMode.Symbolic;
+        ClassicAddressGrid.Visibility = isSymbolic ? Visibility.Collapsed : Visibility.Visible;
+        SymbolicAddressGrid.Visibility = isSymbolic ? Visibility.Visible : Visibility.Collapsed;
+        PreviewLabelText.Text = isSymbolic ? "符号访问路径：" : "自动生成 S7 地址：";
+        UpdateProtocolWarning();
+    }
+
+    private void UpdateProtocolWarning()
+    {
+        if (ProtocolWarningText is null) return;
+        bool isSymbolic = GetAddressingMode() == TagAddressingMode.Symbolic;
+        if (!isSymbolic)
+        {
+            ProtocolWarningText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var plcName = PlcCombo.SelectedItem?.ToString();
+        var plc = _plcs.FirstOrDefault(p => p.Name.Equals(plcName, StringComparison.OrdinalIgnoreCase));
+        if (plc is not null && plc.Model != PlcModel.Simulator && plc.EffectiveProtocol == PlcProtocolMode.S7Classic)
+        {
+            ProtocolWarningText.Text = plc.Model.SupportsS7CommPlus()
+                ? $"提示：设备 {plc.Name} 当前配置为「传统 S7 协议」，无法读取符号点位；请在「编辑设备」中切换为 S7CommPlus 或智能自动选择。"
+                : $"提示：{plc.Name}（{plc.Model.ToDisplayName()}）仅支持传统偏移地址，不支持 S7CommPlus 符号寻址。";
+            ProtocolWarningText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ProtocolWarningText.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void UpdateAreaControlState()
@@ -77,7 +168,16 @@ public partial class TagEditDialog
 
     private void UpdateAddressPreview()
     {
-        if (AddressPreviewText is null || TypeCombo.SelectedItem is not TagDataType dt) return;
+        if (AddressPreviewText is null) return;
+        bool isSymbolic = GetAddressingMode() == TagAddressingMode.Symbolic;
+        if (isSymbolic)
+        {
+            var sym = SymbolPathBox?.Text.Trim() ?? string.Empty;
+            AddressPreviewText.Text = string.IsNullOrWhiteSpace(sym) ? "请输入 PLC 符号路径（如 DataBlock_1.Temp）" : sym;
+            return;
+        }
+
+        if (TypeCombo.SelectedItem is not TagDataType dt) return;
         var area = AreaCombo.SelectedItem is PlcMemoryArea a ? a : PlcMemoryArea.DB;
 
         int db = 0;
@@ -103,21 +203,42 @@ public partial class TagEditDialog
             return;
         }
 
-        var area = AreaCombo.SelectedItem is PlcMemoryArea a ? a : PlcMemoryArea.DB;
-        int dbNumber = 0;
-        if (area == PlcMemoryArea.DB && (!int.TryParse(DbBox.Text.Trim(), out dbNumber) || dbNumber <= 0))
-        {
-            ShowError("DB 区点位的 DB 号必须为大于 0 的整数。");
-            return;
-        }
+        var mode = GetAddressingMode();
+        var dataType = (mode == TagAddressingMode.Symbolic ? SymbolicTypeCombo.SelectedItem : TypeCombo.SelectedItem) is TagDataType dt
+            ? dt
+            : TagDataType.Real;
 
-        var dataType = TypeCombo.SelectedItem is TagDataType dt ? dt : TagDataType.Real;
-        if (!TagConfig.TryParseOffset(OffsetBox.Text.Trim(), dataType, out int byteOffset, out int bitOffset))
+        var area = AreaCombo.SelectedItem is PlcMemoryArea a ? a : PlcMemoryArea.DB;
+        int dbNumber = 1;
+        int byteOffset = 0;
+        int bitOffset = 0;
+        string symbolPath = string.Empty;
+
+        if (mode == TagAddressingMode.Symbolic)
         {
-            ShowError(dataType == TagDataType.Bool
-                ? "Bool 类型偏移量格式应为 字节.位（如 2.1，位范围 0~7）。"
-                : "偏移量必须为非负整数（如 0、2、4）。");
-            return;
+            symbolPath = SymbolPathBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(symbolPath))
+            {
+                ShowError("请输入 PLC 符号路径（例如 DataBlock_1.Motor.Speed）。");
+                return;
+            }
+        }
+        else
+        {
+            dbNumber = 0;
+            if (area == PlcMemoryArea.DB && (!int.TryParse(DbBox.Text.Trim(), out dbNumber) || dbNumber <= 0))
+            {
+                ShowError("DB 区点位的 DB 号必须为大于 0 的整数。");
+                return;
+            }
+
+            if (!TagConfig.TryParseOffset(OffsetBox.Text.Trim(), dataType, out byteOffset, out bitOffset))
+            {
+                ShowError(dataType == TagDataType.Bool
+                    ? "Bool 类型偏移量格式应为 字节.位（如 2.1，位范围 0~7）。"
+                    : "偏移量必须为非负整数（如 0、2、4）。");
+                return;
+            }
         }
 
         double scale = 1.0;
@@ -155,6 +276,8 @@ public partial class TagEditDialog
         {
             TagName = tagName,
             PlcName = PlcCombo.SelectedItem?.ToString() ?? "PLC_1",
+            AddressingMode = mode,
+            SymbolPath = symbolPath,
             Area = area,
             DbNumber = dbNumber,
             ByteOffset = byteOffset,

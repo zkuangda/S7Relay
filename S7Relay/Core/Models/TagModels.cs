@@ -6,17 +6,25 @@ public class PlcConfig
     public string Name { get; set; } = "PLC_1";
     public string IpAddress { get; set; } = "192.168.0.1";
     public PlcModel Model { get; set; } = PlcModel.S71200;
+    public PlcProtocolMode Protocol { get; set; } = PlcProtocolMode.Auto;
+    public S7PlusSecurityPolicy SecurityPolicy { get; set; } = S7PlusSecurityPolicy.Auto;
+    public string PlcUsername { get; set; } = string.Empty;
+    public string PlcPassword { get; set; } = string.Empty;
     public short Rack { get; set; } = 0;
     public short Slot { get; set; } = 1;
     public int PollIntervalMs { get; set; } = 500;
     public int ReadTimeoutMs { get; set; } = 3000;
     public bool IsEnabled { get; set; } = true;
+
+    public PlcProtocolMode EffectiveProtocol => Model.NormalizeProtocol(Protocol);
 }
 
 public class TagConfig
 {
     public string TagName { get; set; } = string.Empty;
     public string PlcName { get; set; } = string.Empty;
+    public TagAddressingMode AddressingMode { get; set; } = TagAddressingMode.ClassicOffset;
+    public string SymbolPath { get; set; } = string.Empty;
     public PlcMemoryArea Area { get; set; } = PlcMemoryArea.DB;
     public int DbNumber { get; set; } = 1;
     public int ByteOffset { get; set; } = 0;
@@ -27,11 +35,15 @@ public class TagConfig
     public int? ModbusAddress { get; set; }
     public string Description { get; set; } = string.Empty;
 
-    public string S7Address => FormatS7Address(Area, DbNumber, ByteOffset, BitOffset, DataType, StringLength);
+    public bool IsSymbolic => AddressingMode == TagAddressingMode.Symbolic;
 
-    public string OffsetText => DataType == TagDataType.Bool
-        ? $"{ByteOffset}.{BitOffset}"
-        : ByteOffset.ToString();
+    public string S7Address => IsSymbolic && !string.IsNullOrWhiteSpace(SymbolPath)
+        ? SymbolPath.Trim()
+        : FormatS7Address(Area, DbNumber, ByteOffset, BitOffset, DataType, StringLength);
+
+    public string OffsetText => IsSymbolic
+        ? SymbolPath.Trim()
+        : (DataType == TagDataType.Bool ? $"{ByteOffset}.{BitOffset}" : ByteOffset.ToString());
 
     public int ByteSize => DataType.GetByteSize(StringLength);
 

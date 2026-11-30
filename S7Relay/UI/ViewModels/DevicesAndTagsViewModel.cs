@@ -19,7 +19,9 @@ public sealed partial class PlcCardItem : ObservableObject
     public string ModelText => Model.Model.ToDisplayName();
     public string RackSlotText => IsSimulator
         ? $"周期 {Model.PollIntervalMs}ms"
-        : $"Rack {Model.Rack} / Slot {Model.Slot} · {Model.PollIntervalMs}ms";
+        : (Model.EffectiveProtocol == PlcProtocolMode.S7CommPlus
+            ? $"免 PUT/GET · {Model.PollIntervalMs}ms"
+            : $"Rack {Model.Rack} / Slot {Model.Slot} · {Model.PollIntervalMs}ms");
 
     public bool IsEnabled
     {
@@ -37,12 +39,16 @@ public sealed partial class PlcCardItem : ObservableObject
     [ObservableProperty] private PlcConnectionState _connectionState = PlcConnectionState.Disconnected;
     [ObservableProperty] private string _stateText = "离线";
     [ObservableProperty] private string _statusMessage = "未启动";
+    [ObservableProperty] private string _protocolBadge;
     [ObservableProperty] private bool _isTesting;
     [ObservableProperty] private string _simFaultButtonText = "模拟断线";
 
     public PlcCardItem(PlcConfig model)
     {
         Model = model;
+        _protocolBadge = model.Model == PlcModel.Simulator
+            ? "内置仿真"
+            : model.EffectiveProtocol.ToShortBadge();
     }
 }
 
@@ -141,26 +147,46 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
                 card.ConnectionState = st.State;
                 card.StateText = st.State.ToChineseText();
                 card.StatusMessage = st.Message;
+                card.ProtocolBadge = st.ActiveProtocol;
             }
             else
             {
                 card.ConnectionState = PlcConnectionState.Disconnected;
                 card.StateText = card.IsEnabled ? "未启动" : "已禁用";
                 card.StatusMessage = card.IsEnabled ? "等待启动采集" : "已禁用此设备";
+                card.ProtocolBadge = card.IsSimulator ? "内置仿真" : card.Model.EffectiveProtocol.ToShortBadge();
             }
         }
     }
 
-    public void AddOrUpdatePlc(PlcConfig config, bool isNew)
+    public void AddOrUpdatePlc(PlcConfig config, bool isNew, string? originalPlcName = null)
     {
+        int migratedTags = 0;
         if (isNew)
         {
             _host.Config.Plcs.Add(config);
         }
+        else if (!string.IsNullOrWhiteSpace(originalPlcName) &&
+                 !originalPlcName.Equals(config.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var tag in _host.Config.Tags)
+            {
+                if (tag.PlcName.Equals(originalPlcName, StringComparison.OrdinalIgnoreCase))
+                {
+                    tag.PlcName = config.Name;
+                    migratedTags++;
+                }
+            }
+        }
+
         _host.SaveConfig();
         ReloadFromConfig();
         MarkConfigChangedIfRunning();
-        StatusNotice = isNew ? $"已添加设备 {config.Name}（{config.Model.ToDisplayName()}）" : $"已更新设备 {config.Name}";
+        StatusNotice = isNew
+            ? $"已添加设备 {config.Name}（{config.Model.ToDisplayName()} · {config.EffectiveProtocol.ToShortBadge()}）"
+            : (migratedTags > 0
+                ? $"已更新设备 {config.Name}，并自动同步 {migratedTags} 个关联点位的所属 PLC"
+                : $"已更新设备 {config.Name}");
         _host.Logger.Info("设备配置", StatusNotice);
     }
 
@@ -398,6 +424,35 @@ public sealed partial class DevicesAndTagsViewModel : ObservableObject
         }
         return count;
     }
+
+    public int ImportBrowsedTags(IEnumerable<TagConfig> browsedTags, string plcName)
+    {
+        // Prevent silently overwriting a tag belonging to a DIFFERENT PLC when two PLCs share identical DB/variable names
+        var normalized = new List<TagConfig>();
+        foreach (var incoming in browsedTags)
+        {
+            var conflictOtherPlc = _host.Config.Tags.Any(existing =>
+                existing.TagName.Equals(incoming.TagName, StringComparison.OrdinalIgnoreCase) &&
+                !existing.PlcName.Equals(plcName, StringComparison.OrdinalIgnoreCase));
+
+            if (conflictOtherPlc)
+            {
+                var safePrefix = S7PlusBrowserService.MakeSafeTagName(plcName);
+                incoming.TagName = $"{safePrefix}_{incoming.TagName}";
+            }
+            normalized.Add(incoming);
+        }
+
+        int count = MergeTags(normalized);
+        _host.SaveConfig();
+        ReloadFromConfig();
+        MarkConfigChangedIfRunning();
+        StatusNotice = $"已从 {plcName} 在线浏览并导入 {count} 个符号点位";
+        _host.Logger.Info("在线浏览", StatusNotice);
+        return count;
+    }
+
+    public IReadOnlyList<PlcConfig> GetPlcConfigs() => _host.Config.Plcs;
 
     public IReadOnlyList<string> GetPlcNames()
     {

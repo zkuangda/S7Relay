@@ -4,7 +4,7 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  Title="点位录入"
                  Icon="pack://application:,,,/Assets/app.ico"
-                 Width="500"
+                 Width="520"
                  SizeToContent="Height"
                  WindowStartupLocation="CenterOwner"
                  ResizeMode="NoResize"
@@ -23,7 +23,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="12" />
-                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="155" />
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0">
@@ -33,11 +33,17 @@
 
                 <StackPanel Grid.Column="2">
                     <TextBlock Text="所属 PLC" FontWeight="SemiBold" Margin="0,0,0,6" />
-                    <ComboBox x:Name="PlcCombo" />
+                    <ComboBox x:Name="PlcCombo" SelectionChanged="PlcCombo_SelectionChanged" />
                 </StackPanel>
             </Grid>
 
-            <Grid Margin="0,0,0,12">
+            <StackPanel Margin="0,0,0,12">
+                <TextBlock Text="寻址方式" FontWeight="SemiBold" Margin="0,0,0,6" />
+                <ComboBox x:Name="AddressingModeCombo" SelectionChanged="AddressingModeCombo_SelectionChanged" />
+            </StackPanel>
+
+            <!-- Classic Offset Addressing Inputs -->
+            <Grid x:Name="ClassicAddressGrid" Margin="0,0,0,12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="0.85*" />
                     <ColumnDefinition Width="10" />
@@ -69,6 +75,34 @@
                 </StackPanel>
             </Grid>
 
+            <!-- Symbolic Addressing Inputs -->
+            <Grid x:Name="SymbolicAddressGrid" Margin="0,0,0,12" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="135" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="PLC 符号路径（优化块/全局符号）" FontWeight="SemiBold" Margin="0,0,0,6" />
+                    <ui:TextBox x:Name="SymbolPathBox"
+                                PlaceholderText="例如：DataBlock_1.Motor.Speed"
+                                TextChanged="AddressInput_Changed" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="2">
+                    <TextBlock Text="数据类型" FontWeight="SemiBold" Margin="0,0,0,6" />
+                    <ComboBox x:Name="SymbolicTypeCombo" SelectionChanged="SymbolicTypeCombo_SelectionChanged" />
+                </StackPanel>
+            </Grid>
+
+            <TextBlock x:Name="ProtocolWarningText"
+                       Foreground="#D88A16"
+                       FontSize="12"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,10"
+                       Visibility="Collapsed" />
+
             <!-- Live S7 Address Preview -->
             <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
@@ -77,12 +111,13 @@
                     Padding="12,8"
                     Margin="0,0,0,14">
                 <DockPanel>
-                    <TextBlock Text="自动生成 S7 地址：" Opacity="0.7" VerticalAlignment="Center" />
+                    <TextBlock x:Name="PreviewLabelText" Text="自动生成 S7 地址：" Opacity="0.7" VerticalAlignment="Center" />
                     <TextBlock x:Name="AddressPreviewText"
                                Text="DB1.DBD0"
                                FontWeight="Bold"
                                FontFamily="Consolas"
                                Foreground="#0078D4"
+                               TextTrimming="CharacterEllipsis"
                                VerticalAlignment="Center" />
                 </DockPanel>
             </Border>

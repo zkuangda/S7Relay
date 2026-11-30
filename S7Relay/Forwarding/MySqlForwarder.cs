@@ -140,8 +140,8 @@ public sealed partial class MySqlForwarder : IForwarder
 
         var sql = $"""
             CREATE TABLE IF NOT EXISTS `{tableName}` (
-                `tag_name` VARCHAR(128) NOT NULL,
-                `tag_value` VARCHAR(128) NULL,
+                `tag_name` VARCHAR(191) NOT NULL,
+                `tag_value` VARCHAR(512) NULL,
                 `data_type` VARCHAR(32) NOT NULL,
                 `quality` VARCHAR(32) NOT NULL,
                 `update_time` DATETIME(3) NOT NULL,
@@ -174,8 +174,13 @@ public sealed partial class MySqlForwarder : IForwarder
                 if (i > 0) sb.Append(',');
                 sb.Append($"(@n{i}, @v{i}, @t{i}, @q{i}, @u{i})");
 
-                cmd.Parameters.AddWithValue($"@n{i}", item.TagName);
-                cmd.Parameters.AddWithValue($"@v{i}", item.Value is null ? DBNull.Value : item.FormattedValue);
+                var safeTagName = item.TagName.Length > 191 ? item.TagName[..191] : item.TagName;
+                object safeValue = item.Value is null
+                    ? DBNull.Value
+                    : (item.FormattedValue.Length > 512 ? item.FormattedValue[..512] : item.FormattedValue);
+
+                cmd.Parameters.AddWithValue($"@n{i}", safeTagName);
+                cmd.Parameters.AddWithValue($"@v{i}", safeValue);
                 cmd.Parameters.AddWithValue($"@t{i}", item.DataType.ToString());
                 cmd.Parameters.AddWithValue($"@q{i}", item.Quality.ToString());
                 cmd.Parameters.AddWithValue($"@u{i}", item.UpdateTime);

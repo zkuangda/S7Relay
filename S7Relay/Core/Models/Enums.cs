@@ -12,6 +12,27 @@ public enum PlcModel
     Simulator
 }
 
+public enum PlcProtocolMode
+{
+    Auto,
+    S7CommPlus,
+    S7Classic
+}
+
+public enum S7PlusSecurityPolicy
+{
+    Auto,
+    Tls,
+    LegacyChallenge,
+    Plaintext
+}
+
+public enum TagAddressingMode
+{
+    ClassicOffset,
+    Symbolic
+}
+
 public enum PlcMemoryArea
 {
     DB,
@@ -106,12 +127,51 @@ public static class EnumHelpers
         _ => model.ToString()
     };
 
-    public static string GetSetupHint(this PlcModel model) => model switch
+    public static bool SupportsS7CommPlus(this PlcModel model) =>
+        model is PlcModel.S71200 or PlcModel.S71500;
+
+    public static PlcProtocolMode NormalizeProtocol(this PlcModel model, PlcProtocolMode requested) =>
+        model.SupportsS7CommPlus() ? requested : PlcProtocolMode.S7Classic;
+
+    public static string ToDisplayName(this PlcProtocolMode mode) => mode switch
     {
-        PlcModel.S71200 or PlcModel.S71500 => "提示：需在博途中关闭 DB 块的“优化的块访问”，并在 CPU 属性中勾选“允许来自远程对象的 PUT/GET 通信访问”。",
-        PlcModel.S7200Smart => "提示：S7-200 SMART 默认 Rack=0, Slot=1，V 区对应 DB1。",
-        PlcModel.S7300 or PlcModel.S7400 => "提示：S7-300/400 默认 Rack=0, Slot=2，请按实际硬件组态调整。",
-        PlcModel.Simulator => "提示：无需真实 PLC 硬件，内置模拟信号源（正弦波、计数器、翻转 Bool、字符串），适合离厂前联调上位机。",
+        PlcProtocolMode.Auto => "智能自动选择（推荐：优先 S7CommPlus 免配置）",
+        PlcProtocolMode.S7CommPlus => "S7CommPlus 协议（免 PUT/GET · 支持优化块与符号）",
+        PlcProtocolMode.S7Classic => "传统 S7 协议（PUT/GET 绝对地址）",
+        _ => mode.ToString()
+    };
+
+    public static string ToShortBadge(this PlcProtocolMode mode) => mode switch
+    {
+        PlcProtocolMode.Auto => "双协议自动",
+        PlcProtocolMode.S7CommPlus => "S7CommPlus",
+        PlcProtocolMode.S7Classic => "传统 S7",
+        _ => mode.ToString()
+    };
+
+    public static string ToDisplayName(this S7PlusSecurityPolicy policy) => policy switch
+    {
+        S7PlusSecurityPolicy.Auto => "自动协商（TLS 1.3 → 旧版 Challenge → 明文）",
+        S7PlusSecurityPolicy.Tls => "强制 TLS 1.3（TIA V17+ 新固件）",
+        S7PlusSecurityPolicy.LegacyChallenge => "旧版 Challenge（TIA V14~V16 固件）",
+        S7PlusSecurityPolicy.Plaintext => "明文模式（早期 V2.2 固件）",
+        _ => policy.ToString()
+    };
+
+    public static string GetSetupHint(this PlcModel model) =>
+        model.GetSetupHint(model.SupportsS7CommPlus() ? PlcProtocolMode.Auto : PlcProtocolMode.S7Classic);
+
+    public static string GetSetupHint(this PlcModel model, PlcProtocolMode protocol) => model switch
+    {
+        PlcModel.S71200 or PlcModel.S71500 => protocol switch
+        {
+            PlcProtocolMode.S7CommPlus => "提示：免改 PLC 组态！无需勾选 PUT/GET，也无需关闭优化块访问；支持“在线浏览 PLC”导入符号点位及自动映射非优化块绝对地址。若 PLC 设置了访问保护密码请在下方填写。",
+            PlcProtocolMode.Auto => "提示：推荐模式！优先走 S7CommPlus（免 PUT/GET，TLS/旧版固件自动握手），若目标仅支持经典 0x32 协议且无符号点位则自动回退传统 S7。",
+            _ => "提示：传统模式需在博途中关闭 DB 块的“优化的块访问”，并在 CPU 属性中勾选“允许来自远程对象的 PUT/GET 通信访问”。"
+        },
+        PlcModel.S7200Smart => "提示：S7-200 SMART 仅支持传统 S7 协议，默认 Rack=0, Slot=1，V 区对应 DB1。",
+        PlcModel.S7300 or PlcModel.S7400 => "提示：S7-300/400 仅支持传统 S7 协议，默认 Rack=0, Slot=2，请按实际硬件组态调整。",
+        PlcModel.Simulator => "提示：无需真实 PLC 硬件，内置模拟信号源（同时支持传统地址与符号路径点位），适合离厂前联调上位机。",
         _ => string.Empty
     };
 

@@ -67,7 +67,7 @@
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="变量名" Binding="{Binding TagName}" Width="1.6*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
                     <DataGridTextColumn Header="所属 PLC" Binding="{Binding PlcName}" Width="1*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
-                    <DataGridTextColumn Header="S7 地址" Binding="{Binding S7Address}" Width="1.1*" ElementStyle="{StaticResource CenteredDataGridMonoTextStyle}" />
+                    <DataGridTextColumn Header="S7 地址 / 符号路径" Binding="{Binding S7Address}" Width="1.3*" ElementStyle="{StaticResource CenteredDataGridMonoTextStyle}" />
                     <DataGridTextColumn Header="类型" Binding="{Binding DataTypeText}" Width="0.7*" ElementStyle="{StaticResource CenteredDataGridTextStyle}" />
                     <DataGridTextColumn Header="当前值" Binding="{Binding DisplayValue}" Width="1.1*" FontWeight="SemiBold" ElementStyle="{StaticResource CenteredDataGridMonoTextStyle}" />
                     <DataGridTemplateColumn Header="状态" Width="0.9*">

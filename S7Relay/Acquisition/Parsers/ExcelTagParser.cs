@@ -27,6 +27,9 @@ public static class ExcelTagParser
         [MiniExcelLibs.Attributes.ExcelColumnName("偏移量")]
         public string? Offset { get; set; }
 
+        [MiniExcelLibs.Attributes.ExcelColumnName("符号路径")]
+        public string? SymbolPath { get; set; }
+
         [MiniExcelLibs.Attributes.ExcelColumnName("数据类型")]
         public string? DataType { get; set; }
 
@@ -53,9 +56,10 @@ public static class ExcelTagParser
                 {
                     TagName = tag.TagName,
                     PlcName = tag.PlcName,
-                    Area = tag.Area.ToString(),
-                    DbNumber = tag.Area == PlcMemoryArea.DB ? tag.DbNumber.ToString() : "0",
-                    Offset = tag.OffsetText,
+                    Area = tag.IsSymbolic ? "SYMBOL" : tag.Area.ToString(),
+                    DbNumber = tag.IsSymbolic ? string.Empty : (tag.Area == PlcMemoryArea.DB ? tag.DbNumber.ToString() : "0"),
+                    Offset = tag.IsSymbolic ? string.Empty : tag.OffsetText,
+                    SymbolPath = tag.IsSymbolic ? tag.SymbolPath : string.Empty,
                     DataType = tag.DataType.ToString(),
                     Scale = tag.Scale.ToString("0.####"),
                     ModbusAddress = tag.ModbusAddress?.ToString() ?? string.Empty,
@@ -65,7 +69,7 @@ public static class ExcelTagParser
         }
         else
         {
-            // Provide clear sample rows for first-time users
+            // Provide clear sample rows for first-time users (Classic Offset + S7CommPlus Symbolic)
             rows.Add(new TagExcelRow
             {
                 TagName = "Motor_Run",
@@ -73,10 +77,11 @@ public static class ExcelTagParser
                 Area = "DB",
                 DbNumber = "1",
                 Offset = "0.0",
+                SymbolPath = string.Empty,
                 DataType = "Bool",
                 Scale = "1",
                 ModbusAddress = "40001",
-                Description = "示例：电机运行状态"
+                Description = "示例：传统偏移（DB1.DBX0.0）"
             });
             rows.Add(new TagExcelRow
             {
@@ -85,10 +90,11 @@ public static class ExcelTagParser
                 Area = "DB",
                 DbNumber = "1",
                 Offset = "2",
+                SymbolPath = string.Empty,
                 DataType = "Real",
                 Scale = "1",
                 ModbusAddress = "40002",
-                Description = "示例：水箱温度（Real 占 2 个寄存器：40002-40003）"
+                Description = "示例：传统偏移（Real 占 2 个寄存器：40002-40003）"
             });
             rows.Add(new TagExcelRow
             {
@@ -97,10 +103,24 @@ public static class ExcelTagParser
                 Area = "M",
                 DbNumber = "0",
                 Offset = "10",
+                SymbolPath = string.Empty,
                 DataType = "Int",
                 Scale = "1",
                 ModbusAddress = "40004",
                 Description = "示例：M 区字变量 MW10"
+            });
+            rows.Add(new TagExcelRow
+            {
+                TagName = "Opt_Motor_Speed",
+                PlcName = defaultPlcName,
+                Area = "SYMBOL",
+                DbNumber = string.Empty,
+                Offset = string.Empty,
+                SymbolPath = "DataBlock_1.Motor.Speed",
+                DataType = "Real",
+                Scale = "1",
+                ModbusAddress = "40005",
+                Description = "示例：S7CommPlus 符号寻址（优化块直采，无需偏移量）"
             });
         }
 
@@ -126,30 +146,9 @@ public static class ExcelTagParser
             var tagName = row.TagName.Trim();
             var plcName = string.IsNullOrWhiteSpace(row.PlcName) ? fallbackPlcName : row.PlcName.Trim();
 
-            var area = PlcMemoryArea.DB;
-            if (!string.IsNullOrWhiteSpace(row.Area) &&
-                !Enum.TryParse<PlcMemoryArea>(row.Area.Trim(), ignoreCase: true, out area))
-            {
-                warnings.Add($"第 {rowIndex} 行（{tagName}）：不支持的存储区（{row.Area}），已按 DB 处理");
-                area = PlcMemoryArea.DB;
-            }
-
-            int dbNumber = 0;
-            if (area == PlcMemoryArea.DB && (!int.TryParse(row.DbNumber?.Trim(), out dbNumber) || dbNumber <= 0))
-            {
-                warnings.Add($"第 {rowIndex} 行（{tagName}）：DB号无效（{row.DbNumber}），已跳过");
-                continue;
-            }
-
             if (!Enum.TryParse<TagDataType>(row.DataType?.Trim(), ignoreCase: true, out var dataType))
             {
                 warnings.Add($"第 {rowIndex} 行（{tagName}）：不支持的数据类型（{row.DataType}），已跳过");
-                continue;
-            }
-
-            if (!TagConfig.TryParseOffset(row.Offset ?? string.Empty, dataType, out int byteOffset, out int bitOffset))
-            {
-                warnings.Add($"第 {rowIndex} 行（{tagName}）：偏移量格式错误（{row.Offset}），已跳过");
                 continue;
             }
 
@@ -165,10 +164,60 @@ public static class ExcelTagParser
                 modbusAddr = parsedModbus;
             }
 
+            var symbolPath = row.SymbolPath?.Trim() ?? string.Empty;
+            var areaText = row.Area?.Trim() ?? string.Empty;
+            bool isSymbolic = !string.IsNullOrWhiteSpace(symbolPath)
+                              || areaText.Equals("SYMBOL", StringComparison.OrdinalIgnoreCase)
+                              || areaText.Equals("Symbolic", StringComparison.OrdinalIgnoreCase);
+
+            if (isSymbolic)
+            {
+                if (string.IsNullOrWhiteSpace(symbolPath))
+                {
+                    warnings.Add($"第 {rowIndex} 行（{tagName}）：存储区标为 SYMBOL 但未填写符号路径，已跳过");
+                    continue;
+                }
+
+                tags.Add(new TagConfig
+                {
+                    TagName = tagName,
+                    PlcName = plcName,
+                    AddressingMode = TagAddressingMode.Symbolic,
+                    SymbolPath = symbolPath,
+                    DataType = dataType,
+                    Scale = scale,
+                    ModbusAddress = modbusAddr,
+                    Description = row.Description?.Trim() ?? string.Empty
+                });
+                continue;
+            }
+
+            var area = PlcMemoryArea.DB;
+            if (!string.IsNullOrWhiteSpace(areaText) &&
+                !Enum.TryParse<PlcMemoryArea>(areaText, ignoreCase: true, out area))
+            {
+                warnings.Add($"第 {rowIndex} 行（{tagName}）：不支持的存储区（{row.Area}），已按 DB 处理");
+                area = PlcMemoryArea.DB;
+            }
+
+            int dbNumber = 0;
+            if (area == PlcMemoryArea.DB && (!int.TryParse(row.DbNumber?.Trim(), out dbNumber) || dbNumber <= 0))
+            {
+                warnings.Add($"第 {rowIndex} 行（{tagName}）：DB号无效（{row.DbNumber}），已跳过");
+                continue;
+            }
+
+            if (!TagConfig.TryParseOffset(row.Offset ?? string.Empty, dataType, out int byteOffset, out int bitOffset))
+            {
+                warnings.Add($"第 {rowIndex} 行（{tagName}）：偏移量格式错误（{row.Offset}），已跳过");
+                continue;
+            }
+
             tags.Add(new TagConfig
             {
                 TagName = tagName,
                 PlcName = plcName,
+                AddressingMode = TagAddressingMode.ClassicOffset,
                 Area = area,
                 DbNumber = dbNumber,
                 ByteOffset = byteOffset,

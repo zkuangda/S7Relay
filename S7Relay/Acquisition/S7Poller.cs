@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Net.Sockets;
 using System.Text;
 using S7.Net;
+using S7CommPlusDriver;
 using S7Relay.Core;
 using S7Relay.Core.Models;
 using S7Relay.Core.Services;
@@ -9,11 +11,11 @@ using S7Relay.Core.Services;
 namespace S7Relay.Acquisition;
 
 /// <summary>
-/// 单台 PLC 独立采集引擎：
-/// - 支持 DB / M / I / Q 存储区及 S7 String 类型
-/// - 支持内置仿真 PLC 离线联调模式
-/// - 按存储区/DB 块合并相邻区间批量读取，并支持单块读取异常隔离
-/// - OpenAsync 带超时兜底；断线前 10 次按 2s→5s→10s 退避，之后降频为 2 分钟低频探测，并支持手动立即重连
+/// 单台 PLC 独立采集引擎（双协议调度）：
+/// - 支持传统 S7 (0x32 PUT/GET) 与 S7CommPlus (0x72 TLS/Challenge/明文免配置) 双协议及 Auto 智能切换
+/// - 支持传统偏移点位（DB / M / I / Q）与符号路径点位（优化/非优化块）
+/// - 支持内置仿真 PLC 离线联调模式（同时兼容传统与符号点位）
+/// - 断线前 10 次按 2s→5s→10s 退避，之后降频为 2 分钟低频探测，并支持手动立即重连
 /// </summary>
 public sealed class S7Poller : IDisposable
 {
@@ -25,9 +27,9 @@ public sealed class S7Poller : IDisposable
 
     private readonly PlcConfig _config;
     private readonly IReadOnlyList<TagConfig> _tags;
+    private readonly bool _hasSymbolicTags;
     private readonly TagHub _tagHub;
     private readonly AppLogger _logger;
-    private readonly List<DbReadChunk> _readChunks;
     private readonly object _retrySignalLock = new();
 
     private CancellationTokenSource? _cts;
@@ -41,6 +43,7 @@ public sealed class S7Poller : IDisposable
     public bool IsSimulatingDisconnect => _simulateDisconnect;
     public PlcConnectionState State { get; private set; } = PlcConnectionState.Disconnected;
     public string LastMessage { get; private set; } = "未启动";
+    public string ActiveProtocolLabel { get; private set; }
     public long LastPollMs { get; private set; }
 
     public void ToggleSimulateDisconnect()
@@ -74,9 +77,12 @@ public sealed class S7Poller : IDisposable
     {
         _config = config;
         _tags = tags.Where(t => string.Equals(t.PlcName, config.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+        _hasSymbolicTags = _tags.Any(t => t.IsSymbolic);
         _tagHub = tagHub;
         _logger = logger;
-        _readChunks = BuildReadChunks(_tags);
+        ActiveProtocolLabel = config.Model == PlcModel.Simulator
+            ? "内置仿真"
+            : config.EffectiveProtocol.ToShortBadge();
     }
 
     public void Start()
@@ -197,94 +203,61 @@ public sealed class S7Poller : IDisposable
     {
         int consecutiveFailures = 0;
         bool hasLoggedConnected = false;
-        Plc? plc = null;
+        IPlcTransport? transport = null;
 
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                if (plc is null || !plc.IsConnected)
+                if (transport is null || !transport.IsConnected)
                 {
-                    CloseAndDisposePlc(ref plc);
+                    await DisposeTransportAsync(transport);
+                    transport = null;
 
                     State = consecutiveFailures == 0 ? PlcConnectionState.Connecting : PlcConnectionState.Reconnecting;
                     LastMessage = consecutiveFailures == 0 ? "正在连接..." : $"正在尝试第 {consecutiveFailures + 1} 次重连...";
 
-                    plc = new Plc(_config.Model.ToS7CpuType(), _config.IpAddress, _config.Rack, _config.Slot)
-                    {
-                        ReadTimeout = Math.Max(500, _config.ReadTimeoutMs),
-                        WriteTimeout = Math.Max(500, _config.ReadTimeoutMs)
-                    };
-
-                    // Explicit timeout guard so unreachable IPs don't stall 21s on Windows TCP SYN
-                    using var openTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    openTimeoutCts.CancelAfter(Math.Clamp(_config.ReadTimeoutMs, 1000, 15000));
-                    await plc.OpenAsync(openTimeoutCts.Token);
+                    transport = await ConnectTransportAsync(ct);
+                    ActiveProtocolLabel = transport.ProtocolLabel;
 
                     State = PlcConnectionState.Connected;
-                    LastMessage = "已连接，等待数据读取...";
+                    LastMessage = $"已连接（{ActiveProtocolLabel}），等待数据读取...";
                 }
 
-                if (_readChunks.Count == 0)
+                if (_tags.Count == 0)
                 {
                     if (!hasLoggedConnected || consecutiveFailures > 0)
                     {
-                        _logger.Info(_config.Name, $"已成功连接 PLC（{_config.IpAddress}，{_config.Model.ToDisplayName()}）");
+                        _logger.Info(_config.Name, $"已成功连接 PLC（{_config.IpAddress}，{_config.Model.ToDisplayName()} · {ActiveProtocolLabel}）");
                         hasLoggedConnected = true;
                     }
                     consecutiveFailures = 0;
+                    LastMessage = $"已连接 · {ActiveProtocolLabel}（暂无点位）";
                     await Task.Delay(Math.Max(200, _config.PollIntervalMs), ct);
                     continue;
                 }
 
                 var sw = Stopwatch.StartNew();
-                int failedChunks = 0;
-                int succeededChunks = 0;
-
-                foreach (var chunk in _readChunks)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    try
-                    {
-                        var bytes = await plc.ReadBytesAsync(
-                            chunk.Area.ToS7DataType(),
-                            chunk.Area == PlcMemoryArea.DB ? chunk.DbNumber : 0,
-                            chunk.StartByte,
-                            chunk.ByteLength,
-                            ct);
-                        DecodeChunk(chunk, bytes);
-                        succeededChunks++;
-                    }
-                    catch (PlcException chunkEx) when (IsIsolatedBlockError(chunkEx, plc))
-                    {
-                        // Single DB/area read failure: isolate to this chunk without disconnecting healthy chunks
-                        failedChunks++;
-                        var msg = ErrorTranslator.TranslatePlcError(chunkEx);
-                        foreach (var tag in chunk.Tags)
-                        {
-                            _tagHub.UpdateTag(tag.TagName, tag.PlcName, tag.S7Address, tag.DataType, null, TagQuality.Bad, msg);
-                        }
-                    }
-                }
+                var outcome = await transport.PollOnceAsync(_tagHub, ct);
                 sw.Stop();
 
-                if (succeededChunks == 0 && failedChunks > 0)
+                if (outcome.SucceededCount == 0 && outcome.FailedCount > 0)
                 {
                     State = PlcConnectionState.Error;
-                    LastMessage = $"已连接，但 {failedChunks} 个数据块读取失败（请检查 DB 号或优化块设置）";
+                    LastMessage = outcome.WarningSummary ?? $"已连接（{ActiveProtocolLabel}），但 {outcome.FailedCount} 个点位/块读取失败";
                 }
                 else
                 {
                     if (!hasLoggedConnected || consecutiveFailures > 0)
                     {
-                        _logger.Info(_config.Name, $"PLC 通信已恢复正常（{_config.IpAddress}，{_config.Model.ToDisplayName()}）");
+                        _logger.Info(_config.Name, $"PLC 通信已恢复正常（{_config.IpAddress}，{_config.Model.ToDisplayName()} · {ActiveProtocolLabel}）");
                         hasLoggedConnected = true;
                     }
                     consecutiveFailures = 0;
                     LastPollMs = sw.ElapsedMilliseconds;
-                    LastMessage = failedChunks > 0
-                        ? $"部分正常（耗时 {LastPollMs} ms，{failedChunks} 个块异常）"
-                        : $"通信正常（耗时 {LastPollMs} ms）";
+                    LastMessage = outcome.FailedCount > 0
+                        ? $"部分正常 · {ActiveProtocolLabel}（耗时 {LastPollMs} ms，{outcome.FailedCount} 项异常）"
+                        : $"通信正常 · {ActiveProtocolLabel}（耗时 {LastPollMs} ms）";
                 }
 
                 var delayMs = Math.Max(50, _config.PollIntervalMs - (int)sw.ElapsedMilliseconds);
@@ -296,7 +269,8 @@ public sealed class S7Poller : IDisposable
             }
             catch (Exception ex)
             {
-                CloseAndDisposePlc(ref plc);
+                await DisposeTransportAsync(transport);
+                transport = null;
                 consecutiveFailures++;
 
                 var friendly = ErrorTranslator.TranslatePlcError(ex);
@@ -326,20 +300,108 @@ public sealed class S7Poller : IDisposable
                 bool wokenManually = await WaitRetryDelayAsync(TimeSpan.FromSeconds(waitSeconds), ct);
                 if (wokenManually)
                 {
-                    // Manual reconnect resets failure counter so operator gets fresh fast attempts
                     consecutiveFailures = 0;
                 }
             }
         }
 
-        CloseAndDisposePlc(ref plc);
+        await DisposeTransportAsync(transport);
     }
 
-    private static bool IsIsolatedBlockError(PlcException ex, Plc plc)
+    private async Task<IPlcTransport> ConnectTransportAsync(CancellationToken ct)
     {
-        if (!plc.IsConnected) return false;
-        if (ex.Message.Contains("81-04", StringComparison.OrdinalIgnoreCase)) return false;
-        return ex.ErrorCode == ErrorCode.ReadData;
+        var effectiveProtocol = _config.EffectiveProtocol;
+
+        if (effectiveProtocol == PlcProtocolMode.S7Classic)
+        {
+            var classic = new ClassicS7Transport(_config, _tags);
+            await classic.ConnectAsync(ct);
+            return classic;
+        }
+
+        if (effectiveProtocol == PlcProtocolMode.S7CommPlus)
+        {
+            var plus = new S7CommPlusTransport(_config, _tags);
+            await plus.ConnectAsync(ct);
+            return plus;
+        }
+
+        // Auto mode (S7-1200 / S7-1500): prefer S7CommPlus (zero PUT/GET), fall back to Classic S7 if unsupported
+        var primary = new S7CommPlusTransport(_config, _tags);
+        try
+        {
+            await primary.ConnectAsync(ct);
+            return primary;
+        }
+        catch (Exception plusEx) when (!ct.IsCancellationRequested && !_hasSymbolicTags && ShouldFallbackToClassic(plusEx))
+        {
+            await DisposeTransportAsync(primary);
+            _logger.Info(_config.Name, $"S7CommPlus 握手未通过（{plusEx.Message}），Auto 模式自动尝试传统 S7 协议（PUT/GET）...");
+
+            var fallback = new ClassicS7Transport(_config, _tags);
+            try
+            {
+                await fallback.ConnectAsync(ct);
+                _logger.Info(_config.Name, "Auto 模式已成功回退至传统 S7 协议");
+                return fallback;
+            }
+            catch
+            {
+                await DisposeTransportAsync(fallback);
+                throw plusEx;
+            }
+        }
+    }
+
+    internal static bool ShouldFallbackToClassic(Exception ex)
+    {
+        // Do not mask unreachable network, connect timeout, or explicit PLC password errors
+        if (ContainsException<SocketException>(ex, out var sock) &&
+            sock.SocketErrorCode is SocketError.TimedOut or SocketError.ConnectionRefused
+                or SocketError.HostUnreachable or SocketError.NetworkUnreachable)
+        {
+            return false;
+        }
+
+        if (ContainsException<TimeoutException>(ex, out _) ||
+            ContainsException<OperationCanceledException>(ex, out _))
+        {
+            return false;
+        }
+
+        var msg = ex.ToString();
+        if (msg.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("timeout", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("legitimat", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("protection", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool ContainsException<T>(Exception ex, out T found) where T : Exception
+    {
+        Exception? cur = ex;
+        while (cur is not null)
+        {
+            if (cur is T match)
+            {
+                found = match;
+                return true;
+            }
+            cur = cur.InnerException;
+        }
+        found = null!;
+        return false;
+    }
+
+    private static async Task DisposeTransportAsync(IPlcTransport? transport)
+    {
+        if (transport is null) return;
+        try { await transport.DisposeAsync(); } catch { }
     }
 
     private async Task<bool> WaitRetryDelayAsync(TimeSpan delay, CancellationToken outerCt)
@@ -374,32 +436,6 @@ public sealed class S7Poller : IDisposable
         }
     }
 
-    private void DecodeChunk(DbReadChunk chunk, byte[] buffer)
-    {
-        foreach (var tag in chunk.Tags)
-        {
-            var relOffset = tag.ByteOffset - chunk.StartByte;
-            var size = tag.ByteSize;
-
-            if (relOffset < 0 || relOffset + size > buffer.Length)
-            {
-                _tagHub.UpdateTag(tag.TagName, tag.PlcName, tag.S7Address, tag.DataType, null, TagQuality.Bad, "读取缓冲区越界");
-                continue;
-            }
-
-            try
-            {
-                object rawValue = DecodeValue(buffer.AsSpan(relOffset, size), tag.DataType, tag.BitOffset);
-                object finalValue = ApplyScale(rawValue, tag.Scale);
-                _tagHub.UpdateTag(tag.TagName, tag.PlcName, tag.S7Address, tag.DataType, finalValue, TagQuality.Good);
-            }
-            catch (Exception ex)
-            {
-                _tagHub.UpdateTag(tag.TagName, tag.PlcName, tag.S7Address, tag.DataType, null, TagQuality.Bad, $"解码失败：{ex.Message}");
-            }
-        }
-    }
-
     public static object DecodeValue(ReadOnlySpan<byte> slice, TagDataType dataType, int bitOffset)
     {
         return dataType switch
@@ -430,7 +466,7 @@ public sealed class S7Poller : IDisposable
         return Encoding.UTF8.GetString(slice.Slice(2, len)).TrimEnd('\0');
     }
 
-    private static object ApplyScale(object rawValue, double scale)
+    internal static object ApplyScale(object rawValue, double scale)
     {
         if (Math.Abs(scale - 1.0) < 1e-12 || rawValue is bool or string)
             return rawValue;
@@ -443,6 +479,7 @@ public sealed class S7Poller : IDisposable
             uint ui => Math.Round(ui * scale, 4),
             int i => Math.Round(i * scale, 4),
             float f => Math.Round(f * scale, 4),
+            double d => Math.Round(d * scale, 4),
             _ => rawValue
         };
     }
@@ -453,7 +490,7 @@ public sealed class S7Poller : IDisposable
     public static List<DbReadChunk> BuildReadChunks(IReadOnlyList<TagConfig> tags)
     {
         var chunks = new List<DbReadChunk>();
-        foreach (var group in tags.GroupBy(t => (t.Area, Db: t.Area == PlcMemoryArea.DB ? t.DbNumber : 0)))
+        foreach (var group in tags.Where(t => !t.IsSymbolic).GroupBy(t => (t.Area, Db: t.Area == PlcMemoryArea.DB ? t.DbNumber : 0)))
         {
             var ordered = group.OrderBy(t => t.ByteOffset).ThenBy(t => t.BitOffset).ToList();
             if (ordered.Count == 0) continue;
@@ -495,9 +532,42 @@ public sealed class S7Poller : IDisposable
     {
         if (config.Model == PlcModel.Simulator)
         {
-            return (true, "内置仿真 PLC 已就绪，启动采集后将自动输出模拟数据。");
+            return (true, "内置仿真 PLC 已就绪，启动采集后将自动输出模拟数据（支持传统偏移与符号路径点位）。");
         }
 
+        var effective = config.EffectiveProtocol;
+        if (effective == PlcProtocolMode.S7Classic)
+        {
+            return await TestClassicConnectionAsync(config, ct);
+        }
+
+        if (effective == PlcProtocolMode.S7CommPlus)
+        {
+            var res = await TestS7CommPlusConnectionAsync(config, ct);
+            return (res.Success, res.Message);
+        }
+
+        // Auto mode: try S7CommPlus first, fall back to Classic S7 if target doesn't support 0x72
+        var plusResult = await TestS7CommPlusConnectionAsync(config, ct, returnRawException: true);
+        if (plusResult.Success)
+        {
+            return (true, plusResult.Message);
+        }
+
+        if (plusResult.RawException is not null && ShouldFallbackToClassic(plusResult.RawException))
+        {
+            var classicResult = await TestClassicConnectionAsync(config, ct);
+            if (classicResult.Success)
+            {
+                return (true, $"{classicResult.Message}（Auto 模式已自动回退至传统 S7）");
+            }
+        }
+
+        return (false, plusResult.Message);
+    }
+
+    private static async Task<(bool Success, string Message)> TestClassicConnectionAsync(PlcConfig config, CancellationToken ct)
+    {
         Plc? plc = null;
         try
         {
@@ -513,7 +583,7 @@ public sealed class S7Poller : IDisposable
             var sw = Stopwatch.StartNew();
             await plc.OpenAsync(timeoutCts.Token);
             sw.Stop();
-            return (true, $"连接成功！PLC（{config.IpAddress}）响应耗时 {sw.ElapsedMilliseconds} ms");
+            return (true, $"连接成功！协议：传统 S7（Rack {config.Rack}/Slot {config.Slot}），响应耗时 {sw.ElapsedMilliseconds} ms");
         }
         catch (Exception ex)
         {
@@ -521,22 +591,50 @@ public sealed class S7Poller : IDisposable
         }
         finally
         {
-            CloseAndDisposePlc(ref plc);
+            if (plc is not null)
+            {
+                try { plc.Close(); } catch { }
+            }
         }
     }
 
-    private static void CloseAndDisposePlc(ref Plc? plc)
+    private static async Task<(bool Success, string Message, Exception? RawException)> TestS7CommPlusConnectionAsync(
+        PlcConfig config,
+        CancellationToken ct,
+        bool returnRawException = false)
     {
-        if (plc is null) return;
         try
         {
-            plc.Close();
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(Math.Clamp(config.ReadTimeoutMs, 3000, 15000));
+
+            await using var client = new S7CommPlusClient(S7CommPlusTransport.BuildClientOptions(config));
+            var sw = Stopwatch.StartNew();
+            await client.ConnectAsync(timeoutCts.Token);
+            sw.Stop();
+
+            var label = S7CommPlusTransport.FormatNegotiatedLabel(client);
+            string cpuDetail = string.Empty;
+            try
+            {
+                var info = await client.GetCpuInfoAsync(timeoutCts.Token);
+                var parts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(info.PlcName)) parts.Add(info.PlcName);
+                if (info.CpuFirmware is not null) parts.Add($"FW V{info.CpuFirmware}");
+                if (parts.Count > 0) cpuDetail = $" · CPU：{string.Join(" ", parts)}";
+            }
+            catch
+            {
+                // optional metadata
+            }
+
+            await client.DisconnectAsync(CancellationToken.None);
+            return (true, $"连接成功！协议：{label}{cpuDetail} · 响应耗时 {sw.ElapsedMilliseconds} ms", null);
         }
-        catch
+        catch (Exception ex)
         {
-            // ignore close error
+            return (false, ErrorTranslator.TranslatePlcError(ex), returnRawException ? ex : null);
         }
-        plc = null;
     }
 
     public void Dispose()

@@ -23,12 +23,15 @@
 
 ### 核心特性
 
-- **🔌 西门子全系 PLC 兼容**：支持 S7-200 SMART、S7-300、S7-400、S7-1200、S7-1500（1200/1500 需关闭 DB 优化块访问并启用 PUT/GET），支持 **`DB` / `M` / `I` / `Q`** 存储区及 **`Bool` / `Byte` / `Word` / `Int` / `DWord` / `DInt` / `Real` / `String`** 数据类型。
+- **🔌 西门子全系双协议直采**：
+  - **S7CommPlus 符号协议（免改 PLC 组态）**：针对 S7-1200 / S7-1500（默认 `Auto` 智能自动适配），基于纯托管 TLS 1.3 / 旧版 Challenge / 明文自适应握手，**无需在博途勾选 PUT/GET、无需关闭「优化的块访问」、无需停机下载**，支持优化块符号采集、非优化块 `DBx.DBDx` 自动映射直采与 PLC 访问保护密码（Windows DPAPI 本地加密）；
+  - **传统 S7 协议（PUT/GET 绝对地址）**：兼容 S7-200 SMART、S7-300、S7-400 及经典 1200/1500，支持 **`DB` / `M` / `I` / `Q`** 存储区及 **`Bool` / `Byte` / `Word` / `Int` / `DWord` / `DInt` / `Real` / `String`** 数据类型。
 - **🧪 内置仿真 PLC + 一键演示**：无需真实硬件，点击 **「一键仿真演示」** 3 秒生成仿真 PLC 与 8 个典型工业点位（正弦波、计数器、翻转 Bool、工单 String），并支持 **「模拟断线 / 恢复在线」** 故障注入，离厂前即可联调全链路。
-- **📋 三合一灵活建点**：
+- **📋 四合一灵活建点**：
+  - **🔍 在线浏览 PLC 变量树（S7CommPlus）**：免 PUT/GET 直连 S7-1200 / S7-1500，在线扫描 CPU 中全部优化块与非优化块变量，支持关键字检索与多选一键导入点表；
   - **博途 / STEP 7 `.db` 源文件导入**：支持直接拖拽 `.db` 文件，严格按西门子内存对齐规则（Bool 按位打包、2/4 字节偶数字节对齐、嵌套 `STRUCT`、`ARRAY`、`STRING[n]`）自动推算偏移量；
-  - **Excel 点表模板导出/导入**：基于 `MiniExcel`，零 Office 依赖，支持一键导出模板与批量导入；
-  - **UI 单条录入与批量管理**：实时校验并预览标准 S7 地址，支持按 PLC 筛选、多选批量删除、清空点表、Modbus 地址冲突检测与一键自动分配。
+  - **Excel 点表模板导出/导入**：基于 `MiniExcel`，零 Office 依赖，同时支持传统偏移列与 `符号路径` 列一键导出模板与批量导入；
+  - **UI 单条录入与批量管理**：支持「传统偏移地址 / 符号路径」双模式实时校验预览，支持按 PLC 筛选、多选批量删除、清空点表、Modbus 地址冲突检测与一键自动分配。
 - **🚀 四大北向转发协议（`IForwarder` 插件式解耦）**：
   - **Modbus TCP Server**：映射至 `4xxxx` 保持寄存器，支持 `ABCD` / `CDAB` / `BADC` / `DCBA` 字节序与 PLC 断线自动清零选项；
   - **HTTP API**：内嵌 Kestrel，提供 `GET /api/tags`、`GET /api/tags/{name}`、`GET /api/health`（已开启 CORS 跨域，前端大屏可直连）；
@@ -68,7 +71,7 @@ flowchart LR
 ## 🚀 快速开始
 
 ### 方式一：直接下载使用（推荐）
-1. 前往 [Releases 页面](https://github.com/zkuangda/S7Relay/releases/latest) 下载 `S7Relay-v1.0.0-win-x64.zip`。
+1. 前往 [Releases 页面](https://github.com/zkuangda/S7Relay/releases/latest) 下载 `S7Relay-v2.0.0-win-x64.zip`。
 2. 解压后直接双击 **`S7Relay.exe`** 即可运行（Windows 11 x64 免安装环境）。
 3. 首次体验可在 **「设备与点表」** 页面点击 **【一键仿真演示】**，再点击顶部 **【启动服务】** 即可查看实时数据并测试各转发协议。
 

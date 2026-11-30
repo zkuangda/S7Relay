@@ -318,15 +318,20 @@ public sealed class OpcUaForwarder : IForwarder
             return new MasterNodeManager(server, configuration, null, NodeManager);
         }
 
-        protected override ServerProperties LoadServerProperties() => new()
+        protected override ServerProperties LoadServerProperties()
         {
-            ManufacturerName = "S7Relay",
-            ProductName = "S7Relay OPC UA Server",
-            ProductUri = NamespaceUri,
-            SoftwareVersion = "1.0.0",
-            BuildNumber = "1",
-            BuildDate = DateTime.UtcNow
-        };
+            var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+            var verStr = ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.0.0";
+            return new ServerProperties
+            {
+                ManufacturerName = "S7Relay",
+                ProductName = "S7Relay OPC UA Server",
+                ProductUri = NamespaceUri,
+                SoftwareVersion = verStr,
+                BuildNumber = ver?.Major.ToString() ?? "2",
+                BuildDate = DateTime.UtcNow
+            };
+        }
     }
 
     private sealed class S7RelayNodeManager : CustomNodeManager2

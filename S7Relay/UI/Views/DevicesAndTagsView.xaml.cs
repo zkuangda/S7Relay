@@ -19,7 +19,7 @@ public partial class DevicesAndTagsView : System.Windows.Controls.UserControl
     private void AddPlc_Click(object sender, RoutedEventArgs e)
     {
         if (Vm is null) return;
-        var dlg = new PlcEditDialog { Owner = Window.GetWindow(this) };
+        var dlg = new PlcEditDialog(null, Vm.GetPlcConfigs().Select(p => p.Name)) { Owner = Window.GetWindow(this) };
         if (dlg.ShowDialog() == true)
         {
             Vm.AddOrUpdatePlc(dlg.Result, isNew: true);
@@ -29,10 +29,10 @@ public partial class DevicesAndTagsView : System.Windows.Controls.UserControl
     private void EditPlc_Click(object sender, RoutedEventArgs e)
     {
         if (Vm is null || sender is not FrameworkElement { Tag: PlcCardItem card }) return;
-        var dlg = new PlcEditDialog(card.Model) { Owner = Window.GetWindow(this) };
+        var dlg = new PlcEditDialog(card.Model, Vm.GetPlcConfigs().Select(p => p.Name)) { Owner = Window.GetWindow(this) };
         if (dlg.ShowDialog() == true)
         {
-            Vm.AddOrUpdatePlc(dlg.Result, isNew: false);
+            Vm.AddOrUpdatePlc(dlg.Result, isNew: false, dlg.OriginalPlcName);
         }
     }
 
@@ -42,10 +42,21 @@ public partial class DevicesAndTagsView : System.Windows.Controls.UserControl
         Vm.TogglePlcEnabled(card);
     }
 
+    private void BrowsePlcSymbols_Click(object sender, RoutedEventArgs e)
+    {
+        if (Vm is null) return;
+        var preferredPlc = Vm.SelectedPlcFilter == "全部 PLC" ? null : Vm.SelectedPlcFilter;
+        var dlg = new PlcSymbolBrowserDialog(Vm.GetPlcConfigs(), preferredPlc) { Owner = Window.GetWindow(this) };
+        if (dlg.ShowDialog() == true && dlg.SelectedTags.Count > 0)
+        {
+            Vm.ImportBrowsedTags(dlg.SelectedTags, dlg.SelectedPlcName);
+        }
+    }
+
     private void AddTag_Click(object sender, RoutedEventArgs e)
     {
         if (Vm is null) return;
-        var dlg = new TagEditDialog(Vm.GetPlcNames()) { Owner = Window.GetWindow(this) };
+        var dlg = new TagEditDialog(Vm.GetPlcNames(), null, Vm.GetPlcConfigs()) { Owner = Window.GetWindow(this) };
         if (dlg.ShowDialog() == true)
         {
             Vm.AddOrUpdateTag(dlg.Result);
@@ -55,7 +66,7 @@ public partial class DevicesAndTagsView : System.Windows.Controls.UserControl
     private void EditTag_Click(object sender, RoutedEventArgs e)
     {
         if (Vm is null || sender is not FrameworkElement { Tag: TagConfig tag }) return;
-        var dlg = new TagEditDialog(Vm.GetPlcNames(), tag) { Owner = Window.GetWindow(this) };
+        var dlg = new TagEditDialog(Vm.GetPlcNames(), tag, Vm.GetPlcConfigs()) { Owner = Window.GetWindow(this) };
         if (dlg.ShowDialog() == true)
         {
             Vm.AddOrUpdateTag(dlg.Result, dlg.OriginalTagName);

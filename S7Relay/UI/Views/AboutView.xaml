@@ -24,13 +24,13 @@
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                             <TextBlock Text="S7Relay" FontSize="24" FontWeight="Bold" VerticalAlignment="Center" />
                             <Border Background="#0078D4" CornerRadius="10" Padding="10,2" Margin="12,0,0,0" VerticalAlignment="Center">
-                                <TextBlock x:Name="VersionText" Text="v1.0.0" Foreground="White" FontSize="12" FontWeight="SemiBold" />
+                                <TextBlock x:Name="VersionText" Text="v2.0.0" Foreground="White" FontSize="12" FontWeight="SemiBold" />
                             </Border>
                         </StackPanel>
-                        <TextBlock Text="西门子 PLC 数据采集与多协议转发网关（Windows 11 x64）"
+                        <TextBlock Text="西门子 PLC 双协议数据采集与多协议转发网关（Windows 11 x64）"
                                    FontSize="14"
                                    Opacity="0.75" />
-                        <TextBlock Text="支持 S7-200 SMART / 300 / 400 / 1200 / 1500 采集，以及 Modbus TCP、HTTP API、MySQL 实时表、OPC UA Server 多协议转发。"
+                        <TextBlock Text="支持 S7CommPlus 免 PUT/GET 直采与在线变量浏览（1200/1500 优化块与非优化块）、传统 S7 协议（200 SMART/300/400/1200/1500），以及 Modbus TCP、HTTP API、MySQL 实时表、OPC UA Server 多协议转发。"
                                    FontSize="12"
                                    Opacity="0.6"
                                    Margin="0,6,0,0"
@@ -62,7 +62,7 @@
                         </Grid.RowDefinitions>
 
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="软件版本" Opacity="0.65" VerticalAlignment="Center" />
-                        <TextBlock Grid.Row="0" Grid.Column="1" x:Name="VersionDetailText" Text="1.0.0 (.NET 8.0 / WPF-UI)" VerticalAlignment="Center" FontFamily="Consolas" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" x:Name="VersionDetailText" Text="v2.0.0 (.NET 8.0 / WPF-UI)" VerticalAlignment="Center" FontFamily="Consolas" />
 
                         <TextBlock Grid.Row="1" Grid.Column="0" Text="作者" Opacity="0.65" VerticalAlignment="Center" />
                         <TextBlock Grid.Row="1" Grid.Column="1" Text="张旷达" FontWeight="SemiBold" VerticalAlignment="Center" />

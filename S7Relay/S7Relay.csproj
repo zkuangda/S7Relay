@@ -10,7 +10,9 @@
     <AssemblyName>S7Relay</AssemblyName>
     <RootNamespace>S7Relay</RootNamespace>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>1.0.0</Version>
+    <Version>2.0.0</Version>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
     <Product>S7Relay</Product>
     <Description>西门子 PLC 数据采集与多协议转发网关</Description>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -27,6 +29,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="S7Relay.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Resource Include="Assets\app.ico" />
     <Resource Include="Assets\app.png" />
   </ItemGroup>
@@ -37,6 +43,7 @@
 
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />
+    <PackageReference Include="DotNetProjects.S7CommPlusDriver" Version="6.5.0" ExcludeAssets="build;native" />
     <PackageReference Include="FluentModbus" Version="5.3.2" />
     <PackageReference Include="MiniExcel" Version="1.35.0" />
     <PackageReference Include="MySqlConnector" Version="3.0.0" />

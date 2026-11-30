@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO;
+using S7CommPlusDriver;
 using S7Relay.Acquisition;
 using S7Relay.Acquisition.Parsers;
 using S7Relay.Core;
@@ -279,5 +280,204 @@ public class CoreAndParserTests
             logger.Dispose();
             if (Directory.Exists(logDir)) Directory.Delete(logDir, true);
         }
+    }
+
+    [Fact]
+    public void PlcProtocol_NormalizesByHardwareModel()
+    {
+        Assert.False(PlcModel.S7200Smart.SupportsS7CommPlus());
+        Assert.False(PlcModel.S7300.SupportsS7CommPlus());
+        Assert.False(PlcModel.S7400.SupportsS7CommPlus());
+        Assert.True(PlcModel.S71200.SupportsS7CommPlus());
+        Assert.True(PlcModel.S71500.SupportsS7CommPlus());
+
+        Assert.Equal(PlcProtocolMode.S7Classic, PlcModel.S7200Smart.NormalizeProtocol(PlcProtocolMode.Auto));
+        Assert.Equal(PlcProtocolMode.S7Classic, PlcModel.S7300.NormalizeProtocol(PlcProtocolMode.S7CommPlus));
+        Assert.Equal(PlcProtocolMode.Auto, PlcModel.S71200.NormalizeProtocol(PlcProtocolMode.Auto));
+        Assert.Equal(PlcProtocolMode.S7CommPlus, PlcModel.S71500.NormalizeProtocol(PlcProtocolMode.S7CommPlus));
+        Assert.Equal(PlcProtocolMode.S7Classic, PlcModel.S71500.NormalizeProtocol(PlcProtocolMode.S7Classic));
+    }
+
+    [Fact]
+    public void ConfigManager_EncryptsPlcPasswordAndPreservesDualProtocolSettings()
+    {
+        var tempPath = Path.Combine(Path.GetTempPath(), $"s7relay_dual_{Guid.NewGuid():N}.json");
+        try
+        {
+            var mgr = new ConfigManager(tempPath);
+            var cfg = ConfigManager.CreateDefaultConfig();
+            cfg.Plcs[0].Model = PlcModel.S71500;
+            cfg.Plcs[0].Protocol = PlcProtocolMode.S7CommPlus;
+            cfg.Plcs[0].SecurityPolicy = S7PlusSecurityPolicy.Tls;
+            cfg.Plcs[0].PlcUsername = "hmi_reader";
+            cfg.Plcs[0].PlcPassword = "PlcAccess#2026";
+            cfg.Tags.Add(new TagConfig
+            {
+                TagName = "Opt_Speed",
+                PlcName = "PLC_1",
+                AddressingMode = TagAddressingMode.Symbolic,
+                SymbolPath = "DataBlock_1.Motor.Speed",
+                DataType = TagDataType.Real
+            });
+
+            mgr.Save(cfg);
+
+            Assert.Equal("PlcAccess#2026", cfg.Plcs[0].PlcPassword);
+            var rawJson = File.ReadAllText(tempPath);
+            Assert.DoesNotContain("PlcAccess#2026", rawJson);
+            Assert.Contains("dpapi:", rawJson);
+
+            var loaded = mgr.Load();
+            Assert.Equal(PlcProtocolMode.S7CommPlus, loaded.Plcs[0].Protocol);
+            Assert.Equal(S7PlusSecurityPolicy.Tls, loaded.Plcs[0].SecurityPolicy);
+            Assert.Equal("hmi_reader", loaded.Plcs[0].PlcUsername);
+            Assert.Equal("PlcAccess#2026", loaded.Plcs[0].PlcPassword);
+            Assert.Single(loaded.Tags);
+            Assert.True(loaded.Tags[0].IsSymbolic);
+            Assert.Equal("DataBlock_1.Motor.Speed", loaded.Tags[0].S7Address);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    [Fact]
+    public void ExcelTagParser_ExportAndImport_SupportsBothClassicAndSymbolicTags()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"s7relay_dual_xl_{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            var original = new List<TagConfig>
+            {
+                new() { TagName = "Classic_Temp", PlcName = "PLC_1", AddressingMode = TagAddressingMode.ClassicOffset, Area = PlcMemoryArea.DB, DbNumber = 1, ByteOffset = 4, DataType = TagDataType.Real, ModbusAddress = 40001 },
+                new() { TagName = "Sym_Speed", PlcName = "PLC_1", AddressingMode = TagAddressingMode.Symbolic, SymbolPath = "MotorDB.Drive.Speed", DataType = TagDataType.Int, Scale = 0.5, ModbusAddress = 40003, Description = "优化块符号点位" }
+            };
+
+            ExcelTagParser.ExportTemplate(tempFile, original);
+            var imported = ExcelTagParser.Import(tempFile);
+
+            Assert.Empty(imported.Warnings);
+            Assert.Equal(2, imported.Tags.Count);
+            Assert.False(imported.Tags[0].IsSymbolic);
+            Assert.Equal("DB1.DBD4", imported.Tags[0].S7Address);
+            Assert.True(imported.Tags[1].IsSymbolic);
+            Assert.Equal("MotorDB.Drive.Speed", imported.Tags[1].S7Address);
+            Assert.Equal(0.5, imported.Tags[1].Scale, 4);
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void S7CommPlusTransport_ClassicOffsetIndex_DistinguishesNonOptimizedAndOptimizedDbs()
+    {
+        var catalog = new List<VarInfo>
+        {
+            // Non-optimized DB1 (distinct NonOptAddress values)
+            new() { Name = "DB1.Flag", AccessSequence = "8A0E0001.1", Softdatatype = Softdatatype.S7COMMP_SOFTDATATYPE_BOOL, NonOptAddress = 0, NonOptBitoffset = 2, OptAddress = 0 },
+            new() { Name = "DB1.Temp", AccessSequence = "8A0E0001.2", Softdatatype = Softdatatype.S7COMMP_SOFTDATATYPE_REAL, NonOptAddress = 4, NonOptBitoffset = 0, OptAddress = 4 },
+            // Optimized DB2 (all NonOptAddress == 0 while OptAddress varies)
+            new() { Name = "OptDB.A", AccessSequence = "8A0E0002.1", Softdatatype = Softdatatype.S7COMMP_SOFTDATATYPE_INT, NonOptAddress = 0, NonOptBitoffset = 0, OptAddress = 0 },
+            new() { Name = "OptDB.B", AccessSequence = "8A0E0002.2", Softdatatype = Softdatatype.S7COMMP_SOFTDATATYPE_REAL, NonOptAddress = 0, NonOptBitoffset = 0, OptAddress = 4 },
+            // M area tag
+            new() { Name = "Tag_MW20", AccessSequence = "52.1", Softdatatype = Softdatatype.S7COMMP_SOFTDATATYPE_WORD, NonOptAddress = 20, NonOptBitoffset = 0 }
+        };
+
+        S7CommPlusTransport.BuildClassicOffsetIndex(catalog, out var index, out var optimizedDbs);
+
+        Assert.True(index.TryGetValue((PlcMemoryArea.DB, 1, 0, 2), out var db1Bool));
+        Assert.Equal("DB1.Flag", db1Bool!.Name);
+        Assert.True(index.TryGetValue((PlcMemoryArea.DB, 1, 4, 0), out var db1Real));
+        Assert.Equal("DB1.Temp", db1Real!.Name);
+        Assert.True(index.TryGetValue((PlcMemoryArea.M, 0, 20, 0), out var mw20));
+        Assert.Equal("Tag_MW20", mw20!.Name);
+
+        Assert.Contains(2, optimizedDbs);
+        Assert.DoesNotContain(1, optimizedDbs);
+    }
+
+    [Fact]
+    public async Task S7PlusBrowserService_AndSimulator_SupportSymbolicTagsEndToEnd()
+    {
+        var simPlc = new PlcConfig { Name = "Sim_Plus", Model = PlcModel.Simulator, PollIntervalMs = 80 };
+        var snapshot = await S7PlusBrowserService.BrowseAsync(simPlc);
+
+        Assert.NotEmpty(snapshot.Symbols);
+        Assert.True(snapshot.CommentedCount > 0);
+        var symTags = snapshot.Symbols.Take(2).Select(s => S7PlusBrowserService.ToTagConfig(s, simPlc.Name)).ToList();
+        Assert.All(symTags, t => Assert.True(t.IsSymbolic));
+        Assert.Equal(snapshot.Symbols[0].Comment, symTags[0].Description);
+
+        var logDir = Path.Combine(Path.GetTempPath(), $"s7relay_simsym_{Guid.NewGuid():N}");
+        using var logger = new AppLogger(logDir);
+        var hub = new TagHub();
+        hub.SyncTags(symTags);
+
+        using var poller = new S7Poller(simPlc, symTags, hub, logger);
+        poller.Start();
+        try
+        {
+            await Task.Delay(250);
+            Assert.Equal(PlcConnectionState.Connected, poller.State);
+            Assert.True(hub.TryGet(symTags[0].TagName, out var runtime));
+            Assert.Equal(TagQuality.Good, runtime!.Quality);
+            Assert.Equal(symTags[0].SymbolPath, runtime.S7Address);
+        }
+        finally
+        {
+            await poller.StopAsync();
+            logger.Dispose();
+            if (Directory.Exists(logDir)) Directory.Delete(logDir, true);
+        }
+    }
+
+    [Fact]
+    public void S7Poller_AutoFallbackGuard_SkipsFallbackOnTimeoutOrPasswordError()
+    {
+        Assert.False(S7Poller.ShouldFallbackToClassic(new Exception("outer", new TimeoutException("connect timeout"))));
+        Assert.False(S7Poller.ShouldFallbackToClassic(new Exception("outer", new OperationCanceledException())));
+        Assert.False(S7Poller.ShouldFallbackToClassic(new InvalidOperationException("PLC password legitimation failed")));
+        Assert.False(S7Poller.ShouldFallbackToClassic(new InvalidOperationException("Connection timed out")));
+        Assert.True(S7Poller.ShouldFallbackToClassic(new InvalidOperationException("Remote TSAP SIMATIC-ROOT-HMI rejected")));
+    }
+
+    [Fact]
+    public void S7CommPlusTransport_NormalizeValue_FormatsArraysAndPreservesVersion()
+    {
+        var arrText = S7CommPlusTransport.NormalizeValue(new float[] { 1.5f, 2.5f }, TagDataType.String);
+        Assert.Equal("[1.5, 2.5]", arrText);
+
+        var ver = typeof(S7Poller).Assembly.GetName().Version;
+        Assert.NotNull(ver);
+        Assert.Equal(2, ver!.Major);
+        Assert.Equal(0, ver.Minor);
+        Assert.Equal(0, ver.Build);
+    }
+
+    [Fact]
+    public void S7PlusBrowserService_SelectsPreferredLanguageComment()
+    {
+        var multi = new Dictionary<int, string>
+        {
+            [1031] = "Motordrehzahl",
+            [1033] = "Motor Speed",
+            [2052] = "主电机转速\r\n(RPM)"
+        };
+        Assert.Equal("主电机转速 (RPM)", S7PlusBrowserService.SelectPreferredComment(multi));
+
+        var enDe = new Dictionary<int, string>
+        {
+            [1031] = "Temperatur",
+            [1033] = "Tank Temperature"
+        };
+        Assert.Equal("Tank Temperature", S7PlusBrowserService.SelectPreferredComment(enDe));
+
+        var deOnly = new Dictionary<int, string> { [1031] = "Druck" };
+        Assert.Equal("Druck", S7PlusBrowserService.SelectPreferredComment(deOnly));
+
+        Assert.Equal("Station1.Data (DB12)", S7PlusBrowserService.ExtractBlockGroup("\"Station1.Data\".Motor.Speed", "8A0E000C.1"));
     }
 }
