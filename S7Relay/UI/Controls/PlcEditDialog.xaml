@@ -39,9 +39,48 @@
                        TextWrapping="Wrap"
                        Margin="0,0,0,12" />
 
+            <StackPanel x:Name="OpcUaPanel" Margin="0,0,0,12" Visibility="Collapsed">
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="120" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="OPC UA 端口" FontWeight="SemiBold" Margin="0,0,0,6" />
+                    <ui:TextBox Grid.Row="1" Grid.Column="0" x:Name="OpcUaPortBox" PlaceholderText="4840" />
+
+                    <TextBlock Grid.Row="0" Grid.Column="2" Text="OPC UA 安全策略" FontWeight="SemiBold" Margin="0,0,0,6" />
+                    <ComboBox Grid.Row="1" Grid.Column="2" x:Name="OpcUaSecurityCombo" />
+                </Grid>
+
+                <TextBlock Text="完整端点 URL（可选 · 含路径后缀时填写）" FontSize="12" Margin="0,0,0,4" />
+                <ui:TextBox x:Name="OpcUaEndpointBox" PlaceholderText="留空自动拼接为 opc.tcp://{IP}:{端口}" />
+            </StackPanel>
+
             <StackPanel x:Name="PasswordPanel" Margin="0,0,0,12">
-                <TextBlock Text="PLC 访问密码（可选 · 仅保护级 PLC 需填写）" FontWeight="SemiBold" Margin="0,0,0,6" />
-                <ui:PasswordBox x:Name="PlcPasswordBox" PlaceholderText="博途未设置访问保护密码时留空即可" />
+                <TextBlock x:Name="CredentialsHeaderText" Text="PLC 访问凭据（可选 · 仅保护级 PLC 需填写）" FontWeight="SemiBold" Margin="0,0,0,6" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0" x:Name="UsernameLabelText" Text="用户名（可选）" FontSize="12" Margin="0,0,0,4" />
+                    <ui:TextBox Grid.Row="1" Grid.Column="0" x:Name="PlcUsernameBox" PlaceholderText="默认留空" />
+
+                    <TextBlock Grid.Row="0" Grid.Column="2" x:Name="PasswordLabelText" Text="密码（可选）" FontSize="12" Margin="0,0,0,4" />
+                    <ui:PasswordBox Grid.Row="1" Grid.Column="2" x:Name="PlcPasswordBox" PlaceholderText="无密码留空即可" />
+                </Grid>
             </StackPanel>
 
             <Expander Header="高级设置（机架/槽号、采集周期、超时、安全策略）" IsExpanded="False" Margin="0,0,0,14">
@@ -75,10 +114,7 @@
 
                     <StackPanel x:Name="S7PlusAdvancedPanel" Margin="0,12,0,0">
                         <TextBlock Text="S7CommPlus 安全握手策略" FontSize="12" Margin="0,0,0,4" />
-                        <ComboBox x:Name="SecurityPolicyCombo" Margin="0,0,0,10" />
-
-                        <TextBlock Text="PLC 用户名（可选 · TIA V17+ 开启用户管理时填写）" FontSize="12" Margin="0,0,0,4" />
-                        <ui:TextBox x:Name="PlcUsernameBox" PlaceholderText="默认留空" />
+                        <ComboBox x:Name="SecurityPolicyCombo" Margin="0,0,0,4" />
                     </StackPanel>
                 </StackPanel>
             </Expander>

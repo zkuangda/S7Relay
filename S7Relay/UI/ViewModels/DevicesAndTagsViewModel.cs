@@ -16,13 +16,20 @@ public sealed partial class PlcCardItem : ObservableObject
 
     public string Name => Model.Name;
     public bool IsSimulator => Model.Model == PlcModel.Simulator;
-    public string IpAddress => IsSimulator ? "本地模拟信号源（无需硬件）" : Model.IpAddress;
+    public string IpAddress => IsSimulator
+        ? "本地模拟信号源（无需硬件）"
+        : (Model.EffectiveProtocol == PlcProtocolMode.OpcUa
+            ? Model.GetResolvedOpcUaEndpointUrl()
+            : Model.IpAddress);
     public string ModelText => Model.Model.ToDisplayName();
     public string RackSlotText => IsSimulator
         ? $"周期 {Model.PollIntervalMs}ms"
-        : (Model.EffectiveProtocol == PlcProtocolMode.S7CommPlus
-            ? $"免 PUT/GET · {Model.PollIntervalMs}ms"
-            : $"Rack {Model.Rack} / Slot {Model.Slot} · {Model.PollIntervalMs}ms");
+        : Model.EffectiveProtocol switch
+        {
+            PlcProtocolMode.S7CommPlus => $"免 PUT/GET · {Model.PollIntervalMs}ms",
+            PlcProtocolMode.OpcUa => $"OPC UA · {Model.OpcUaSecurityMode} · {Model.PollIntervalMs}ms",
+            _ => $"Rack {Model.Rack} / Slot {Model.Slot} · {Model.PollIntervalMs}ms"
+        };
 
     public bool IsEnabled
     {

@@ -342,7 +342,7 @@ public sealed class OpcUaForwarder : IForwarder
         protected override ServerProperties LoadServerProperties()
         {
             var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            var verStr = ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.1.0";
+            var verStr = ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.2.0";
             return new ServerProperties
             {
                 ManufacturerName = "S7Relay",

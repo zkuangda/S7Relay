@@ -22,6 +22,7 @@ public sealed class GatewayHost : IAsyncDisposable
     public MySqlForwarder MySqlForwarder { get; }
     public OpcUaForwarder OpcUaForwarder { get; }
 
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private volatile IReadOnlyList<TagConfig> _tagsSnapshot = Array.Empty<TagConfig>();
 
     public bool IsRunning { get; private set; }
@@ -48,6 +49,10 @@ public sealed class GatewayHost : IAsyncDisposable
         Forwarding.Register(OpcUaForwarder);
 
         TagHub.SyncTags(Config.Tags);
+        foreach (var warn in ConfigManager.LastLoadWarnings)
+        {
+            Logger.Warn("配置安全", warn);
+        }
         Logger.Info("系统", $"S7Relay 初始化完成，已加载 {Config.Plcs.Count} 台 PLC、{Config.Tags.Count} 个点位");
     }
 
@@ -60,31 +65,48 @@ public sealed class GatewayHost : IAsyncDisposable
 
     public async Task StartAllAsync(CancellationToken ct = default)
     {
-        if (IsRunning) return;
-        SaveConfig();
-        Acquisition.Start(Config);
-        await Forwarding.StartEnabledAsync(ct);
-        IsRunning = true;
-        StartedAt = DateTime.Now;
-        Logger.Info("系统", "网关主服务已启动");
+        await _lifecycleLock.WaitAsync(ct);
+        try
+        {
+            if (IsRunning) return;
+            SaveConfig();
+            Acquisition.Start(Config);
+            await Forwarding.StartEnabledAsync(ct);
+            IsRunning = true;
+            StartedAt = DateTime.Now;
+            Logger.Info("系统", "网关主服务已启动");
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
     }
 
     public async Task StopAllAsync()
     {
-        bool hasActiveForwarder = Forwarding.Forwarders.Any(f => f.Status != ForwarderStatus.Stopped);
-        if (!IsRunning && !Acquisition.IsRunning && !hasActiveForwarder)
-            return;
+        await _lifecycleLock.WaitAsync();
+        try
+        {
+            bool hasActiveForwarder = Forwarding.Forwarders.Any(f => f.Status != ForwarderStatus.Stopped);
+            if (!IsRunning && !Acquisition.IsRunning && !hasActiveForwarder)
+                return;
 
-        await Acquisition.StopAsync();
-        await Forwarding.StopAllAsync();
-        IsRunning = false;
-        StartedAt = null;
-        Logger.Info("系统", "网关主服务已停止");
+            await Acquisition.StopAsync();
+            await Forwarding.StopAllAsync();
+            IsRunning = false;
+            StartedAt = null;
+            Logger.Info("系统", "网关主服务已停止");
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
         await StopAllAsync();
+        _lifecycleLock.Dispose();
         Logger.Dispose();
     }
 }

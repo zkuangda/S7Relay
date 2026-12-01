@@ -10,9 +10,9 @@
     <AssemblyName>S7Relay</AssemblyName>
     <RootNamespace>S7Relay</RootNamespace>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>2.1.0</Version>
-    <AssemblyVersion>2.1.0.0</AssemblyVersion>
-    <FileVersion>2.1.0.0</FileVersion>
+    <Version>2.2.0</Version>
+    <AssemblyVersion>2.2.0.0</AssemblyVersion>
+    <FileVersion>2.2.0.0</FileVersion>
     <Product>S7Relay</Product>
     <Description>西门子 PLC 数据采集与多协议转发网关</Description>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -47,6 +47,7 @@
     <PackageReference Include="FluentModbus" Version="5.3.2" />
     <PackageReference Include="MiniExcel" Version="1.35.0" />
     <PackageReference Include="MySqlConnector" Version="3.0.0" />
+    <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Client" Version="1.5.374.126" />
     <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Configuration" Version="1.5.374.126" />
     <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Server" Version="1.5.374.126" />
     <PackageReference Include="S7netplus" Version="0.20.0" />

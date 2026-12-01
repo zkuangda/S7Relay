@@ -10,6 +10,9 @@ public class PlcConfig
     public PlcModel Model { get; set; } = PlcModel.S71200;
     public PlcProtocolMode Protocol { get; set; } = PlcProtocolMode.Auto;
     public S7PlusSecurityPolicy SecurityPolicy { get; set; } = S7PlusSecurityPolicy.Auto;
+    public int OpcUaPort { get; set; } = 4840;
+    public string OpcUaEndpointUrl { get; set; } = string.Empty;
+    public OpcUaSecurityMode OpcUaSecurityMode { get; set; } = OpcUaSecurityMode.Auto;
     public string PlcUsername { get; set; } = string.Empty;
     public string PlcPassword { get; set; } = string.Empty;
     public short Rack { get; set; } = 0;
@@ -20,6 +23,17 @@ public class PlcConfig
 
     public PlcProtocolMode EffectiveProtocol => Model.NormalizeProtocol(Protocol);
 
+    public string GetResolvedOpcUaEndpointUrl()
+    {
+        if (!string.IsNullOrWhiteSpace(OpcUaEndpointUrl))
+        {
+            return OpcUaEndpointUrl.Trim();
+        }
+        var host = string.IsNullOrWhiteSpace(IpAddress) ? "127.0.0.1" : IpAddress.Trim();
+        int port = Math.Clamp(OpcUaPort <= 0 ? 4840 : OpcUaPort, 1, 65535);
+        return $"opc.tcp://{host}:{port}";
+    }
+
     public PlcConfig Clone() => new()
     {
         Id = Id,
@@ -28,6 +42,9 @@ public class PlcConfig
         Model = Model,
         Protocol = Protocol,
         SecurityPolicy = SecurityPolicy,
+        OpcUaPort = OpcUaPort,
+        OpcUaEndpointUrl = OpcUaEndpointUrl,
+        OpcUaSecurityMode = OpcUaSecurityMode,
         PlcUsername = PlcUsername,
         PlcPassword = PlcPassword,
         Rack = Rack,

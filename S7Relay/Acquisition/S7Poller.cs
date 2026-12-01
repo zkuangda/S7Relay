@@ -330,6 +330,13 @@ public sealed class S7Poller : IDisposable
             return plus;
         }
 
+        if (effectiveProtocol == PlcProtocolMode.OpcUa)
+        {
+            var opcUa = new OpcUaClientTransport(_config, _tags);
+            await opcUa.ConnectAsync(ct);
+            return opcUa;
+        }
+
         // Auto mode (S7-1200 / S7-1500): prefer S7CommPlus (zero PUT/GET), fall back to Classic S7 if unsupported
         var primary = new S7CommPlusTransport(_config, _tags);
         try
@@ -551,6 +558,11 @@ public sealed class S7Poller : IDisposable
             return (res.Success, res.Message);
         }
 
+        if (effective == PlcProtocolMode.OpcUa)
+        {
+            return await TestOpcUaConnectionAsync(config, ct);
+        }
+
         // Auto mode: try S7CommPlus first, fall back to Classic S7 if target doesn't support 0x72
         var plusResult = await TestS7CommPlusConnectionAsync(config, ct, returnRawException: true);
         if (plusResult.Success)
@@ -638,6 +650,35 @@ public sealed class S7Poller : IDisposable
         catch (Exception ex)
         {
             return (false, ErrorTranslator.TranslatePlcError(ex), returnRawException ? ex : null);
+        }
+    }
+
+    private static async Task<(bool Success, string Message)> TestOpcUaConnectionAsync(PlcConfig config, CancellationToken ct)
+    {
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(Math.Clamp(config.ReadTimeoutMs, 3000, 20000));
+
+            var sw = Stopwatch.StartNew();
+            var session = await OpcUaClientTransport.CreateSessionAsync(config, timeoutCts.Token);
+            sw.Stop();
+
+            try
+            {
+                var label = OpcUaClientTransport.FormatNegotiatedLabel(session);
+                var endpoint = config.GetResolvedOpcUaEndpointUrl();
+                return (true, $"连接成功！协议：{label} · 端点：{endpoint} · 响应耗时 {sw.ElapsedMilliseconds} ms");
+            }
+            finally
+            {
+                try { await session.CloseAsync(); } catch { }
+                try { session.Dispose(); } catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            return (false, ErrorTranslator.TranslatePlcError(ex));
         }
     }
 

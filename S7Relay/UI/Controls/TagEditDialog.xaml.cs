@@ -149,19 +149,28 @@ public partial class TagEditDialog
     {
         if (ProtocolWarningText is null) return;
         bool isSymbolic = GetAddressingMode() == TagAddressingMode.Symbolic;
+
+        var plcName = PlcCombo.SelectedItem?.ToString();
+        var plc = _plcs.FirstOrDefault(p => p.Name.Equals(plcName, StringComparison.OrdinalIgnoreCase));
+
         if (!isSymbolic)
         {
+            if (plc is not null && plc.Model != PlcModel.Simulator && plc.EffectiveProtocol == PlcProtocolMode.OpcUa)
+            {
+                ProtocolWarningText.Text = $"提示：设备 {plc.Name} 使用「OPC UA Client」协议，仅支持节点 ID（NodeId）寻址；请切换为「符号路径」并填写如 ns=3;s=\"DB1\".\"Temp\"，或使用「在线浏览」导入。";
+                ProtocolWarningText.Visibility = Visibility.Visible;
+                return;
+            }
+
             ProtocolWarningText.Visibility = Visibility.Collapsed;
             return;
         }
 
-        var plcName = PlcCombo.SelectedItem?.ToString();
-        var plc = _plcs.FirstOrDefault(p => p.Name.Equals(plcName, StringComparison.OrdinalIgnoreCase));
         if (plc is not null && plc.Model != PlcModel.Simulator && plc.EffectiveProtocol == PlcProtocolMode.S7Classic)
         {
             ProtocolWarningText.Text = plc.Model.SupportsS7CommPlus()
-                ? $"提示：设备 {plc.Name} 当前配置为「传统 S7 协议」，无法读取符号点位；请在「编辑设备」中切换为 S7CommPlus 或智能自动选择。"
-                : $"提示：{plc.Name}（{plc.Model.ToDisplayName()}）仅支持传统偏移地址，不支持 S7CommPlus 符号寻址。";
+                ? $"提示：设备 {plc.Name} 当前配置为「传统 S7 协议」，无法读取符号点位；请在「编辑设备」中切换为 S7CommPlus、OPC UA 或智能自动选择。"
+                : $"提示：{plc.Name}（{plc.Model.ToDisplayName()}）仅支持传统偏移地址，不支持符号寻址。";
             ProtocolWarningText.Visibility = Visibility.Visible;
         }
         else
@@ -260,9 +269,9 @@ public partial class TagEditDialog
         double scale = 1.0;
         if (!string.IsNullOrWhiteSpace(ScaleBox.Text))
         {
-            if (!double.TryParse(ScaleBox.Text.Trim(), out scale) || scale == 0)
+            if (!double.TryParse(ScaleBox.Text.Trim(), out scale) || !double.IsFinite(scale) || scale == 0)
             {
-                ShowError("缩放系数必须为非零数字。");
+                ShowError("缩放系数必须为有限的非零数字。");
                 return;
             }
         }

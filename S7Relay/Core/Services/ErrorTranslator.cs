@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using MySqlConnector;
+using Opc.Ua;
 using S7.Net;
 using S7CommPlusDriver;
 
@@ -12,6 +13,48 @@ public static class ErrorTranslator
 {
     public static string TranslatePlcError(Exception ex)
     {
+        if (ex is ServiceResultException uaEx)
+        {
+            uint code = uaEx.StatusCode;
+            if (code == StatusCodes.BadUserAccessDenied ||
+                code == StatusCodes.BadIdentityTokenRejected ||
+                code == StatusCodes.BadIdentityTokenInvalid)
+            {
+                return "OPC UA 身份验证失败：请在「编辑设备」中填写正确的用户名和密码（或确认服务端允许匿名连接）";
+            }
+
+            if (code == StatusCodes.BadCertificateUntrusted ||
+                code == StatusCodes.BadSecurityChecksFailed ||
+                code == StatusCodes.BadCertificateInvalid ||
+                code == StatusCodes.BadCertificateTimeInvalid ||
+                code == StatusCodes.BadCertificateHostNameInvalid ||
+                code == StatusCodes.BadSecurityPolicyRejected ||
+                code == StatusCodes.BadSecurityModeRejected)
+            {
+                return $"OPC UA 安全策略或证书校验未通过（{StatusCodes.GetBrowseName(code) ?? uaEx.Message}）：请在 PLC/服务端信任客户端证书，或将 OPC UA 安全策略切换为 None";
+            }
+
+            if (code == StatusCodes.BadConnectionClosed ||
+                code == StatusCodes.BadCommunicationError ||
+                code == StatusCodes.BadNotConnected ||
+                code == StatusCodes.BadSecureChannelClosed)
+            {
+                return "无法连接 OPC UA Server：请检查 IP 地址、端口（默认 4840）、网络连通性及服务端是否已启用 OPC UA";
+            }
+
+            if (code == StatusCodes.BadTimeout || code == StatusCodes.BadRequestTimeout)
+            {
+                return "OPC UA 通信超时，请检查网络延迟或适当增大读取超时时间";
+            }
+
+            if (code == StatusCodes.BadNodeIdUnknown || code == StatusCodes.BadNodeIdInvalid)
+            {
+                return $"OPC UA 节点 ID 无效或不存在（{uaEx.Message}）：请使用「在线浏览」重新导入节点";
+            }
+
+            return $"OPC UA 通信异常（{StatusCodes.GetBrowseName(code) ?? $"0x{code:X}"}）：{uaEx.Message}";
+        }
+
         if (ex is S7CommPlusException plusEx)
         {
             var msg = plusEx.Message ?? string.Empty;

@@ -32,14 +32,16 @@ public partial class PlcSymbolBrowserDialog
         BlockFilterCombo.SelectedIndex = 0;
 
         var eligible = plcs
-            .Where(p => p.Model.SupportsS7CommPlus() || p.Model == PlcModel.Simulator)
+            .Where(p => p.Model.SupportsOnlineBrowse() || p.EffectiveProtocol == PlcProtocolMode.OpcUa)
             .ToList();
 
         foreach (var plc in eligible)
         {
             var label = plc.Model == PlcModel.Simulator
                 ? $"{plc.Name}（内置仿真符号演示）"
-                : $"{plc.Name}（{plc.IpAddress} · {plc.Model.ToDisplayName()}）";
+                : (plc.EffectiveProtocol == PlcProtocolMode.OpcUa
+                    ? $"{plc.Name}（{plc.GetResolvedOpcUaEndpointUrl()} · OPC UA）"
+                    : $"{plc.Name}（{plc.IpAddress} · {plc.Model.ToDisplayName()}）");
             PlcCombo.Items.Add(new ComboBoxItem { Content = label, Tag = plc });
         }
 
@@ -53,8 +55,10 @@ public partial class PlcSymbolBrowserDialog
         else
         {
             ScanButton.IsEnabled = false;
-            StatusText.Text = "当前尚无 S7-1200 / S7-1500 设备，请先点击「添加 PLC」配置目标设备。";
+            StatusText.Text = "当前尚无支持在线浏览的设备（S7-1200/1500 或 OPC UA 设备），请先点击「添加 PLC」配置目标设备。";
         }
+
+        UpdateProtocolOptionControls();
 
         Closed += (_, _) =>
         {
@@ -66,8 +70,25 @@ public partial class PlcSymbolBrowserDialog
     private PlcConfig? GetSelectedPlc() =>
         PlcCombo.SelectedItem is ComboBoxItem { Tag: PlcConfig plc } ? plc : null;
 
+    private void UpdateProtocolOptionControls()
+    {
+        var plc = GetSelectedPlc();
+        bool isOpcUa = plc is not null && plc.Model != PlcModel.Simulator && plc.EffectiveProtocol == PlcProtocolMode.OpcUa;
+        ExpandArraysCheck.IsEnabled = !isOpcUa;
+        if (isOpcUa)
+        {
+            ExpandArraysCheck.IsChecked = false;
+            ExpandArraysCheck.ToolTip = "OPC UA 模式暂不支持自动展开数组元素，将跳过数组类型节点";
+        }
+        else
+        {
+            ExpandArraysCheck.ToolTip = null;
+        }
+    }
+
     private void PlcCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        UpdateProtocolOptionControls();
         if (_allRows.Count == 0) return;
         var current = GetSelectedPlc()?.Name ?? string.Empty;
         if (!current.Equals(_scannedPlcName, StringComparison.OrdinalIgnoreCase))
@@ -96,11 +117,15 @@ public partial class PlcSymbolBrowserDialog
         var plc = GetSelectedPlc();
         if (plc is null || _isScanning) return;
 
+        bool isOpcUa = plc.Model != PlcModel.Simulator && plc.EffectiveProtocol == PlcProtocolMode.OpcUa;
+
         _isScanning = true;
         ScanButton.IsEnabled = false;
         PlcCombo.IsEnabled = false;
         ImportButton.IsEnabled = false;
-        StatusText.Text = $"正在通过 S7CommPlus 连接 {plc.Name}（{plc.IpAddress}）并拉取变量目录...";
+        StatusText.Text = isOpcUa
+            ? $"正在通过 OPC UA 连接 {plc.Name}（{plc.GetResolvedOpcUaEndpointUrl()}）并浏览节点树..."
+            : $"正在通过 S7CommPlus 连接 {plc.Name}（{plc.IpAddress}）并拉取变量目录...";
 
         _scanCts?.Cancel();
         _scanCts?.Dispose();
@@ -110,7 +135,9 @@ public partial class PlcSymbolBrowserDialog
         {
             bool expandArrays = ExpandArraysCheck.IsChecked == true;
             bool loadComments = LoadCommentsCheck.IsChecked == true;
-            var snapshot = await S7PlusBrowserService.BrowseAsync(plc, expandArrays, loadComments, _scanCts.Token);
+            var snapshot = isOpcUa
+                ? await OpcUaBrowserService.BrowseAsync(plc, loadComments, _scanCts.Token)
+                : await S7PlusBrowserService.BrowseAsync(plc, expandArrays, loadComments, _scanCts.Token);
             _scannedPlcName = plc.Name;
 
             _allRows.Clear();

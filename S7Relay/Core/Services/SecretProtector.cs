@@ -30,18 +30,31 @@ public static class SecretProtector
 
     public static string Unprotect(string? stored)
     {
-        if (string.IsNullOrEmpty(stored)) return string.Empty;
-        if (!stored.StartsWith(Prefix, StringComparison.Ordinal)) return stored;
+        TryUnprotect(stored, out var plainText);
+        return plainText;
+    }
+
+    public static bool TryUnprotect(string? stored, out string plainText)
+    {
+        plainText = string.Empty;
+        if (string.IsNullOrEmpty(stored)) return true;
+        if (!stored.StartsWith(Prefix, StringComparison.Ordinal))
+        {
+            plainText = stored;
+            return true;
+        }
 
         try
         {
             var protectedBytes = Convert.FromBase64String(stored[Prefix.Length..]);
             var plainBytes = ProtectedData.Unprotect(protectedBytes, null, DataProtectionScope.CurrentUser);
-            return Encoding.UTF8.GetString(plainBytes);
+            plainText = Encoding.UTF8.GetString(plainBytes);
+            return true;
         }
         catch
         {
-            return string.Empty;
+            plainText = string.Empty;
+            return false;
         }
     }
 }

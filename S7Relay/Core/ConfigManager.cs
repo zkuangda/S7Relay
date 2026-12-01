@@ -16,6 +16,7 @@ public sealed class ConfigManager
 
     private readonly object _fileLock = new();
     public string ConfigPath { get; }
+    public List<string> LastLoadWarnings { get; } = new();
 
     public ConfigManager(string? configPath = null)
     {
@@ -28,6 +29,7 @@ public sealed class ConfigManager
     {
         lock (_fileLock)
         {
+            LastLoadWarnings.Clear();
             if (!File.Exists(ConfigPath))
             {
                 var defaultConfig = CreateDefaultConfig();
@@ -40,10 +42,19 @@ public sealed class ConfigManager
                 var json = File.ReadAllText(ConfigPath);
                 var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
                 if (config is null) return CreateDefaultConfig();
-                config.MySql.Password = Services.SecretProtector.Unprotect(config.MySql.Password);
+                if (!Services.SecretProtector.TryUnprotect(config.MySql.Password, out var mysqlPwd))
+                {
+                    LastLoadWarnings.Add("MySQL 密码解密失败（可能因跨机或切换 Windows 账号迁移 config.json），请在「转发设置」重新填写密码");
+                }
+                config.MySql.Password = mysqlPwd;
+
                 foreach (var plc in config.Plcs)
                 {
-                    plc.PlcPassword = Services.SecretProtector.Unprotect(plc.PlcPassword);
+                    if (!Services.SecretProtector.TryUnprotect(plc.PlcPassword, out var plcPwd))
+                    {
+                        LastLoadWarnings.Add($"设备 [{plc.Name}] 的访问密码解密失败（可能因跨机或切换 Windows 账号迁移 config.json），请在「编辑 PLC」重新填写密码");
+                    }
+                    plc.PlcPassword = plcPwd;
                     plc.Protocol = plc.Model.NormalizeProtocol(plc.Protocol);
                 }
                 return config;
@@ -86,6 +97,9 @@ public sealed class ConfigManager
                     Model = p.Model,
                     Protocol = p.Protocol,
                     SecurityPolicy = p.SecurityPolicy,
+                    OpcUaPort = p.OpcUaPort,
+                    OpcUaEndpointUrl = p.OpcUaEndpointUrl,
+                    OpcUaSecurityMode = p.OpcUaSecurityMode,
                     PlcUsername = p.PlcUsername,
                     PlcPassword = Services.SecretProtector.Protect(p.PlcPassword),
                     Rack = p.Rack,

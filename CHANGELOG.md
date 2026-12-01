@@ -2,6 +2,29 @@
 
 本项目版本遵循语义化版本规范（Semantic Versioning）。
 
+## [v2.2.0] - 2026-11-30
+
+新增南向 **OPC UA Client 采集模式**与**通用 OPC UA 设备**支持，并完成一轮深度稳定性与安全回归修复（共 57 项自动化测试）。
+
+### Added
+- **南向 OPC UA Client 批量 `ReadAsync` 采集通道**（`OpcUaClientTransport`）：
+  - 支持西门子 S7-1200 / S7-1500 直接切换为 OPC UA Client 协议采集（适合加密/严格访问保护且仅开放 OPC UA 的现场 PLC）。
+  - 新增 **「通用 OPC UA 设备」**（`GenericOpcUa`）型号，支持对接 Kepware、汇川、倍福等任意标准 OPC UA Server。
+  - 支持 `Auto / None / Sign / SignAndEncrypt` 安全策略与客户端独立 PKI 证书自动初始化（`%LocalAppData%\S7Relay\pki-client`），支持匿名与用户名/密码认证（密码 DPAPI 加密）。
+  - 自动重写端点主机名并保留用户配置的 IP/端口，规避西门子 PLC 返回不可解析主机名导致的建连失败；接入 `KeepAlive` 心跳断线感知与统一重连状态机。
+- **OPC UA 在线节点浏览**（`OpcUaBrowserService`）：复用现有「在线浏览」弹窗，递归浏览 `Objects` 变量树（自动跳过 `Server` 诊断子树），支持 `TypeTree` 子类型解析、批量属性读取与一键导入 `NodeId`。
+- 补充 12 项 OPC UA Client 单元测试、安全策略与回归测试以及连接内置 `OpcUaForwarder` 的端到端回环测试。
+
+### Fixed
+- 修复 OPC UA `Auto` 模式下 `BadUserAccessDenied` 等非证书异常误降级至 `None` 明文信道的问题；端点选择优先匹配当前 `UserTokenType`（用户名密码/匿名）。
+- 修复 OPC UA 浏览未传入 `session.TypeTree` 导致 `Duration`/`UtcTime` 等标量子类型被跳过的问题，并增加 `MaxVisitedNodes` 遍历上限与弹窗数组展开复选框联动。
+- 修复点位编辑弹窗缩放系数输入 `NaN` / `Infinity` 绕过校验导致保存配置崩溃的问题。
+- 修复 `GatewayHost.StartAllAsync` / `StopAllAsync` 缺少并发锁导致快速双击启停重入竞态的问题。
+- 修复 `PlcEditDialog` 在 OPC UA / S7CommPlus 模式下仍强制校验已禁用 Rack/Slot 输入框的问题。
+- 修复跨机或切换 Windows 账号迁移 `config.json` 时 DPAPI 密码解密失败静默清空无提示的问题，改为在日志中明确告警。
+
+---
+
 ## [v2.1.0] - 2026-11-30
 
 面向工业现场 7×24 无人值守场景的深度稳定性与协议修复版本（45 项自动化测试全部通过）。

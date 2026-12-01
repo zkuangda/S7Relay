@@ -12,7 +12,7 @@
     <img src="https://img.shields.io/badge/.NET-8.0%20LTS-512BD4?logo=dotnet" alt=".NET 8.0" />
     <img src="https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4?logo=windows11" alt="Windows 11 x64" />
     <img src="https://img.shields.io/badge/UI-WPF--UI%20Fluent-009999" alt="WPF-UI" />
-    <img src="https://img.shields.io/badge/Tests-45%20Passed-2EA043" alt="Tests" />
+    <img src="https://img.shields.io/badge/Tests-57%20Passed-2EA043" alt="Tests" />
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-Non--Commercial-orange" alt="Non-Commercial License" />
     </a>
@@ -38,14 +38,15 @@
 
 ### 核心亮点
 
-- **🔌 西门子全系双协议直采**：
+- **🔌 西门子全系与跨品牌三协议直采**：
   - **S7CommPlus 符号协议（免改 PLC 组态）**：针对 S7-1200 / S7-1500（默认 `Auto` 智能自动适配），基于纯托管 TLS 1.3 / 旧版 Challenge / 明文自适应握手，**无需在博途勾选 PUT/GET、无需关闭「优化的块访问」、无需停机下载**；支持优化块符号采集、非优化块与 `M/I/Q` 绝对偏移自动映射直采（位/字/双字防碰撞），支持 PLC 访问保护密码（Windows DPAPI 本地加密）与单 DB 修改下载后自动重载目录自愈。
+  - **OPC UA Client 协议（加密 PLC / 跨品牌通用）**：支持 S7-1200 / S7-1500 直接切至 OPC UA 采集，同时内置 **「通用 OPC UA 设备」** 型号对接 Kepware、汇川、倍福等任意标准 OPC UA Server；支持批量 `ReadAsync` 轮询、`Auto / None / Sign / SignAndEncrypt` 安全策略、匿名及用户名/密码认证、端点主机名自动修正与在线 `Objects` 节点树浏览导入。
   - **传统 S7 协议（PUT/GET 绝对地址）**：兼容 S7-200 SMART、S7-300、S7-400 及经典 1200/1500，支持 **`DB` / `M` / `I` / `Q`** 存储区及 **`Bool` / `Byte` / `Word` / `Int` / `DWord` / `DInt` / `Real` / `String`** 类型，支持按区/块合并批量读取与单次读取超时防假死。
 - **📋 四合一灵活建点**：
-  - **🔍 在线浏览 PLC 变量树（S7CommPlus）**：免 PUT/GET 直连 S7-1200 / S7-1500，在线拉取 CPU 全部优化块/非优化块变量与博途多语言注释（优先中文），支持按数据块筛选、关键字搜索与多选一键导入（跨 PLC 同名自动加前缀防覆盖）。
+  - **🔍 在线浏览 PLC / OPC UA 变量树**：支持 S7CommPlus（免 PUT/GET 拉取全部优化/非优化 DB 与博途多语言注释）与 OPC UA（递归浏览 `Objects` 节点树并自动解析 `TypeTree` 子类型），支持按分组筛选、关键字搜索与多选一键导入（跨设备同名自动加前缀防覆盖）。
   - **📄 博途 / STEP 7 `.db` 源文件导入**：支持直接拖拽 `.db` / `.awl` / `.scl` 文件，严格遵循西门子非优化块内存对齐规则（Bool 按位打包、偶数字节对齐、`VAR / VAR RETAIN`、嵌套 `STRUCT`、`ARRAY`、`STRING[n]`、跨行 `(* ... *)` 块注释及中文标识符）。
   - **📊 Excel 点表模板导出/导入**：基于 `MiniExcel`，零 Office 依赖，支持传统偏移地址、符号路径与 `字符串长度` 往返导入导出。
-  - **✏️ UI 单条录入与批量管理**：支持「传统偏移 / 符号路径」双模式实时校验预览、全局唯一变量名校验、按 PLC 筛选、多选批量删除、按筛选清空、Modbus 地址冲突/越界检测与一键自动分配。
+  - **✏️ UI 单条录入与批量管理**：支持「传统偏移 / 符号路径（NodeId）」双模式实时校验预览、全局唯一变量名校验、按设备筛选、多选批量删除、按筛选清空、Modbus 地址冲突/越界检测与一键自动分配。
 - **🧪 内置仿真 PLC + 一键演示**：无需真实 PLC，点击 **「一键仿真演示」** 即刻生成仿真 PLC 与 8 个典型工业点位（正弦波、计数器、周期翻转 Bool、工单 String，并自动避开已有真实 PLC 的 Modbus 映射区间），支持 **「模拟断线 / 恢复在线」** 故障注入，离厂前即可联调全链路。
 - **🚀 四大北向转发协议（`IForwarder` 插件式解耦）**：
   - **Modbus TCP Server**：映射至 `4xxxx` 保持寄存器，严格遵循 Modbus 大端线序，支持 `UnitId`（默认 `1` + 标准 `255` 及 `0`）、`ABCD / CDAB / BADC / DCBA` 32 位字节序、删除/改址自动清零残留寄存器与断线/停采自动清零。
@@ -63,8 +64,8 @@
 
 ```mermaid
 flowchart LR
-    PLC["西门子 PLC / 仿真 PLC\nS7-200 SMART · 300 · 400 · 1200 · 1500"]
-    ACQ["南向采集引擎 (AcquisitionManager / S7Poller)\nS7CommPlus (0x72) · 传统 S7 (0x32)\n批量合并 · 超时防挂死 · 智能退避重连"]
+    PLC["西门子 PLC / 通用 OPC UA / 仿真 PLC\nS7-200 SMART · 300 · 400 · 1200 · 1500 · OPC UA"]
+    ACQ["南向采集引擎 (AcquisitionManager / S7Poller)\nS7CommPlus (0x72) · OPC UA Client · 传统 S7 (0x32)\n批量合并 · 超时防挂死 · 智能退避重连"]
     HUB["内存数据总线 (TagHub)\nConcurrentDictionary 不可变快照解耦"]
     MODBUS["Modbus TCP Server\n(默认 502 · 标准大端 · 4xxxx)"]
     HTTP["HTTP API (Kestrel)\n(默认 8080 · JSON · CORS)"]
@@ -98,7 +99,7 @@ flowchart LR
 
 ### 方式一：直接下载使用（推荐）
 
-1. 前往 [Releases 页面](https://github.com/zkuangda/S7Relay/releases/latest) 下载 `S7Relay-v2.1.0-win-x64.zip`。
+1. 前往 [Releases 页面](https://github.com/zkuangda/S7Relay/releases/latest) 下载 `S7Relay-v2.2.0-win-x64.zip`。
 2. 解压后直接双击 **`S7Relay.exe`** 即可运行（Windows 11 x64 免安装环境，无需预装 .NET 运行时）。
 3. 首次体验可在 **「设备与点表」** 页面点击 **【一键仿真演示】**，再点击顶部 **【启动服务】** 即可在 **「实时监控」** 查看动态数据并测试四大转发协议。
 
@@ -114,7 +115,7 @@ cd S7Relay
 # 编译解决方案
 dotnet build S7Relay.sln
 
-# 运行全部 45 项单元测试与协议集成测试
+# 运行全部 57 项单元测试与协议集成测试
 dotnet test S7Relay.sln
 
 # 发布 Win11 x64 单文件独立可执行程序
