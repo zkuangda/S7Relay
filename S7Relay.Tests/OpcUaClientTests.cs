@@ -297,20 +297,21 @@ public class OpcUaClientTests
     [Fact]
     public void OpcUaBrowserService_TryMapDataType_ResolvesSubtypesViaTypeTree()
     {
+        var customTempType = new NodeId(5001, 2);
         var typeTree = new TypeTable(new NamespaceTable());
         typeTree.AddSubtype(DataTypeIds.BaseDataType, NodeId.Null);
         typeTree.AddSubtype(DataTypeIds.Double, DataTypeIds.BaseDataType);
         typeTree.AddSubtype(DataTypeIds.DateTime, DataTypeIds.BaseDataType);
-        typeTree.AddSubtype(DataTypeIds.Duration, DataTypeIds.Double);
+        typeTree.AddSubtype(customTempType, DataTypeIds.Double);
         typeTree.AddSubtype(DataTypeIds.UtcTime, DataTypeIds.DateTime);
 
-        // Without TypeTree, subtypes cannot be resolved
-        Assert.False(OpcUaBrowserService.TryMapDataType(DataTypeIds.Duration, out _, out _));
+        // Without TypeTree, custom PLC scalar subtypes cannot be resolved
+        Assert.False(OpcUaBrowserService.TryMapDataType(customTempType, out _, out _));
 
-        // With TypeTree, subtypes resolve cleanly to their built-in base types
-        Assert.True(OpcUaBrowserService.TryMapDataType(DataTypeIds.Duration, typeTree, out var durType, out var durName));
-        Assert.Equal(TagDataType.Real, durType);
-        Assert.Equal("Double", durName);
+        // With TypeTree, custom subtypes resolve cleanly to their built-in base types
+        Assert.True(OpcUaBrowserService.TryMapDataType(customTempType, typeTree, out var customType, out var customName));
+        Assert.Equal(TagDataType.Real, customType);
+        Assert.Equal("Double", customName);
 
         Assert.True(OpcUaBrowserService.TryMapDataType(DataTypeIds.UtcTime, typeTree, out var utcType, out var utcName));
         Assert.Equal(TagDataType.String, utcType);
