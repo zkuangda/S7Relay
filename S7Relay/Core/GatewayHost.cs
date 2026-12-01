@@ -103,8 +103,13 @@ public sealed class GatewayHost : IAsyncDisposable
         }
     }
 
+    private int _disposed;
+
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
         await StopAllAsync();
         _lifecycleLock.Dispose();
         Logger.Dispose();

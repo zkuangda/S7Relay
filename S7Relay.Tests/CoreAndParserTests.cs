@@ -453,7 +453,7 @@ public class CoreAndParserTests
         var ver = typeof(S7Poller).Assembly.GetName().Version;
         Assert.NotNull(ver);
         Assert.Equal(2, ver!.Major);
-        Assert.Equal(1, ver.Minor);
+        Assert.Equal(2, ver.Minor);
         Assert.Equal(0, ver.Build);
     }
 

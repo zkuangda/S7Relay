@@ -298,6 +298,9 @@ public class OpcUaClientTests
     public void OpcUaBrowserService_TryMapDataType_ResolvesSubtypesViaTypeTree()
     {
         var typeTree = new TypeTable(new NamespaceTable());
+        typeTree.AddSubtype(DataTypeIds.BaseDataType, NodeId.Null);
+        typeTree.AddSubtype(DataTypeIds.Double, DataTypeIds.BaseDataType);
+        typeTree.AddSubtype(DataTypeIds.DateTime, DataTypeIds.BaseDataType);
         typeTree.AddSubtype(DataTypeIds.Duration, DataTypeIds.Double);
         typeTree.AddSubtype(DataTypeIds.UtcTime, DataTypeIds.DateTime);
 
